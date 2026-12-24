@@ -7,6 +7,7 @@ pub mod postprocess;
 pub mod routes;
 pub mod schema;
 pub mod settings;
+pub mod sso;
 pub mod tar;
 pub mod usenet;
 

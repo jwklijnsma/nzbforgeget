@@ -4,6 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::{rpc, share, web};
 use crate::settings::env_or;
+use crate::sso;
 
 /// The web page: one Inertia page, everything else happens in React. A download link opens it too.
 pub fn pages(route: &mut Router) {
@@ -35,6 +36,12 @@ pub fn routes(route: &mut Router) {
     route.delete("/web/jobs/{id}", web::delete);
     route.get("/web/admin", web::admin);
     route.post("/web/downloading/{action}", web::pause_all);
+
+    // Single sign-on (optional).
+    route.get("/web/sso", sso::info);
+    route.get("/auth/login", sso::login);
+    route.get("/auth/callback", sso::callback);
+    route.get("/auth/logout", sso::logout);
 
     // Download links.
     route.get("/web/share/{token}", web::share);

@@ -41,8 +41,9 @@ nav button.on { color: var(--bar-ink); background: rgba(255,255,255,.16); }
 /* ---- sign in ---- */
 .signin { max-width: 360px; margin: 14vh auto; padding: 0 20px; display: grid; gap: 10px; }
 .signin h1 { margin: 0; color: var(--bar); font-weight: 400; }
-.signin button { border: 0; border-radius: 4px; padding: 7px 16px; background: var(--accent); color: #fff; }
-@media (prefers-color-scheme: dark) { .signin h1 { color: var(--accent); } .signin button { color: #0d1620; } }
+.signin button, .signin a.btn { border: 0; border-radius: 4px; padding: 7px 16px; background: var(--accent); color: #fff; }
+@media (prefers-color-scheme: dark) { .signin h1 { color: var(--accent); } .signin button, .signin a.btn { color: #0d1620; } }
+.signin a.btn { display: inline-block; text-decoration: none; text-align: center; }
 
 /* ---- page ---- */
 .wrap { max-width: 1100px; margin: 0 auto; padding: 16px 16px 48px; }

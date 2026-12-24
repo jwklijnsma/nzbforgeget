@@ -12,7 +12,10 @@ const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsa
 pub async fn security_headers(request: Request, next: Next) -> Response {
     let path = request.path().to_string();
     // API answers and download links are personal: never cached by something in between.
-    let api = path.starts_with("/web") || path.starts_with("/d/") || path.ends_with("/jsonrpc");
+    let api = path.starts_with("/web")
+        || path.starts_with("/auth")
+        || path.starts_with("/d/")
+        || path.ends_with("/jsonrpc");
     let response = next.run(request).await;
     let response = response
         .with_header("x-content-type-options", "nosniff")

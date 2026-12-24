@@ -15,6 +15,8 @@ const TABLES: &[&str] = &[
      par_status VARCHAR(16) NOT NULL, unpack_status VARCHAR(16) NOT NULL, move_status VARCHAR(16) NOT NULL, \
      delete_status VARCHAR(16) NOT NULL, dest_dir VARCHAR(1024), message VARCHAR(512), \
      hidden BOOLEAN NOT NULL, added_at BIGINT NOT NULL, finished_at BIGINT)",
+    // The users single sign-on made. A login never becomes a user that was made with an API key.
+    "CREATE TABLE IF NOT EXISTS sso_users (user_id INTEGER PRIMARY KEY)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_user ON jobs (user_id)",
 ];
