@@ -2,8 +2,11 @@
 //! `POST /jsonrpc` with the user name and API key as HTTP basic auth, or `POST /<name>:<key>/jsonrpc`.
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use std::time::Duration;
+
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use laravel::db::{self, col, values};
+use laravel::http::client;
 use laravel::http::{IntoResponse, Request, Response, StatusCode};
 use laravel::prelude::*;
 use serde_json::{Value, json};
@@ -213,6 +216,46 @@ fn config(engine: &Engine) -> Value {
         .collect()
 }
 
+/// The NZB file of an `append`: base64 as Sonarr and Radarr send it, the file as it is, or an
+/// address to fetch it from (Prowlarr with *Redirect* on, and NZBGet's own web page, send that).
+async fn content_bytes(engine: &Engine, content: &str) -> Result<Vec<u8>, String> {
+    let content = content.trim();
+    if content.starts_with("http://") || content.starts_with("https://") {
+        if !engine.settings().fetch_urls {
+            return Err("the content is an address and FETCH_URLS is off".into());
+        }
+        let limit = engine.settings().max_nzb;
+        // The address holds the indexer's API key: it is never logged.
+        let response = client::get(content)
+            .total_timeout(Duration::from_secs(60))
+            .await
+            .map_err(|_| "the NZB could not be fetched from the address given".to_string())?;
+        if !response.successful() {
+            return Err(format!(
+                "the address of the NZB answered HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        if response.bytes().len() > limit {
+            return Err("the NZB at the address given is too large".into());
+        }
+        return Ok(response.bytes().to_vec());
+    }
+    if content.starts_with('<') {
+        return Ok(content.as_bytes().to_vec());
+    }
+    let compact: String = content
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '=')
+        .collect();
+    STANDARD_NO_PAD.decode(compact).map_err(|_| {
+        format!(
+            "the content ({} characters) is not base64, an NZB file or an address",
+            content.len()
+        )
+    })
+}
+
 /// `append`: a new download. The id of the download, or a number below 1 when it is refused.
 async fn append(engine: &Engine, user: &User, params: &[Value]) -> laravel::Result<Value> {
     let text = |at: usize| params.get(at).and_then(Value::as_str).unwrap_or_default();
@@ -225,11 +268,12 @@ async fn append(engine: &Engine, user: &User, params: &[Value]) -> laravel::Resu
         (text(1), text(2), number(3))
     };
     let paused = !old && params.get(5).and_then(Value::as_bool).unwrap_or(false);
-    let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-    let Ok(nzb) = STANDARD.decode(compact) else {
-        // An address instead of the file itself: this server does not fetch addresses.
-        tracing::warn!("append refused: the content is not a base64 NZB file");
-        return Ok(json!(-1));
+    let nzb = match content_bytes(engine, content).await {
+        Ok(nzb) => nzb,
+        Err(problem) => {
+            tracing::warn!("append refused: {problem}");
+            return Ok(json!(-1));
+        }
     };
     let new = jobs::New {
         user_id: user.id,

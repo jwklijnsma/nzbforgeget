@@ -37,6 +37,12 @@ restart nzbforgeget.
 | `DEST_DIR` | `DATA_DIR/complete` | Where finished downloads go: `DEST_DIR/<category>/<name>`, or `DEST_DIR/<name>` without a category. On the same disk as `DATA_DIR` the move is instant; on another disk the files are copied. |
 | `CATEGORIES` | `Movies,Series,Music,Software` | The categories the web page offers and the NZBGet API reports. Sonarr and Radarr check that the category you gave them is in this list. |
 
+## NZBGet API
+
+| Option | Default | What it does |
+|---|---|---|
+| `FETCH_URLS` | `1` | `append` may be given the address of an NZB instead of the file, as NZBGet allows; Prowlarr does that for indexers with *Redirect* on. `0` refuses addresses. |
+
 ## After the download
 
 | Option | Default | What it does |

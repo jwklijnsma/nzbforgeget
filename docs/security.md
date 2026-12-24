@@ -13,7 +13,7 @@ the internet directly: API keys and download links travel in requests, and there
 | **Names from outside** | NZB names, file names in articles and categories are reduced to one safe path component: no `/`, no `..`, no leading dot. Everything a download writes stays in its own folder. |
 | **Archives** | Unpacked by `unrar`, 7-Zip or `unar` into a folder of their own. Links inside a result are not followed when files are listed or sent. |
 | **The news server** | Treated as a third party: one article may take at most 32 MB, an article can't write beyond 1 TiB into a file, message ids with spaces or control characters are dropped so they can't add NNTP commands. TLS certificates are checked. |
-| **NZB files** | Limited in size (`MAX_NZB_MB`). `append` does not fetch addresses, so the server can't be made to call other hosts. |
+| **NZB files** | Limited in size (`MAX_NZB_MB`). `append` fetches an NZB from an address only for a signed-in user, with a time limit, and never logs the address (it holds the indexer's key). `FETCH_URLS=0` switches that off. |
 | **Browser** | Content-Security-Policy (own origin only), `X-Frame-Options: DENY`, `nosniff`, no referrer; API answers and downloads are never cached. No cookies are used for signing in, so there is nothing for another site to ride on. |
 | **Container** | Runs as a non-root user with all capabilities dropped (Podman unit). |
 
@@ -21,7 +21,7 @@ the internet directly: API keys and download links travel in requests, and there
 
 - **TLS.** Without it, keys and links can be read on the network.
 - **Who gets a link.** A download link is a key to those files. Remove the download to end it.
-- **Who gets a user.** Every user can make the server download any NZB and fill the disk.
+- **Who gets a user.** Every user can make the server download any NZB and fill the disk, and, through `append` with an address, make it request a page on your network (it only learns whether that was an NZB).
 - **The unpackers.** `unrar`, 7-Zip and `par2` read files from Usenet; keep the image up to date
   (`AutoUpdate=registry`).
 

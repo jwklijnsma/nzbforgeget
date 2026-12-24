@@ -6,7 +6,6 @@
 - **No speed limit and no schedule.** *Pause all* is the only brake.
 - **JSON-RPC only.** Clients that speak only NZBGet's XML-RPC can't connect. Sonarr, Radarr, Lidarr and
   Prowlarr use JSON-RPC.
-- **`append` needs the NZB itself.** An address to fetch the NZB from is refused.
 - **A resumed download counts from where it restarts.** Finished files are kept after a restart; the files
   that were in flight are fetched again from their first article.
 - **Scrambled names need par2.** Files posted under random names without an extension are renamed by a par2

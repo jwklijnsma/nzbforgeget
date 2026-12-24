@@ -40,6 +40,10 @@ pub struct Settings {
     pub unpack: bool,
     /// Downloads added on the web page are removed after this many days; 0 keeps them.
     pub link_days: u64,
+    /// `append` may be given the address of an NZB instead of the file (Prowlarr does that).
+    pub fetch_urls: bool,
+    /// Largest NZB file, in bytes.
+    pub max_nzb: usize,
 }
 
 impl Settings {
@@ -90,6 +94,8 @@ impl Settings {
             par2: flag("PAR2", true),
             unpack: flag("UNPACK", true),
             link_days: number("LINK_DAYS", 7),
+            fetch_urls: flag("FETCH_URLS", true),
+            max_nzb: (number("MAX_NZB_MB", 64).clamp(1, 1024) as usize) << 20,
         }
     }
 

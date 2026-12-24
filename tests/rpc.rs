@@ -6,7 +6,7 @@ use base64::Engine as _;
 use laravel::Application;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
-use support::{Posted, application, basic, content, post, seed};
+use support::{Posted, application, basic, content, post, seed, web_server};
 
 async fn call(app: &Application, user: &str, method: &str, params: Value) -> Value {
     let response = app
@@ -123,15 +123,79 @@ async fn a_download_goes_through_queue_and_history(app: Application) -> laravel:
         .await,
         -1
     );
+    // Prowlarr hands over the address of the NZB instead of the file; an address that gives no
+    // NZB is refused, and so is every address when FETCH_URLS is off (the default is on).
+    let (text, _) = post(&[Posted {
+        name: "linked.mkv",
+        data: &content(100),
+        article: 100,
+    }]);
+    let good = format!(
+        "http://127.0.0.1:{}/get?id=1&apikey=k",
+        web_server(text.clone().into_bytes()).await
+    );
+    let bad = format!(
+        "http://127.0.0.1:{}/nothing",
+        web_server(b"<html>no</html>".to_vec()).await
+    );
+    let by_link = call(
+        &app,
+        "sonarr",
+        "append",
+        json!(["Linked", good, "", 0, false, false]),
+    )
+    .await;
+    assert!(by_link.as_i64().unwrap() > id);
     assert_eq!(
         call(
             &app,
             "sonarr",
             "append",
-            json!(["x", "https://example.com/x.nzb", "", 0, false, false])
+            json!(["x", bad, "", 0, false, false])
         )
         .await,
         -1
+    );
+    assert_eq!(
+        call(
+            &app,
+            "sonarr",
+            "append",
+            json!(["x", "http://127.0.0.1:9/x", "", 0, false, false])
+        )
+        .await,
+        -1
+    );
+    // The file as it is, base64 without padding, and an older Latin-1 file all work too.
+    let latin1: Vec<u8> = text
+        .replace("poster=\"p\"", "poster=\"caf\u{e9}\"")
+        .chars()
+        .map(|c| c as u8)
+        .collect();
+    let unpadded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&latin1);
+    for body in [text.as_str(), unpadded.as_str()] {
+        assert!(
+            call(
+                &app,
+                "sonarr",
+                "append",
+                json!(["Plain", body, "", 0, false, false])
+            )
+            .await
+            .as_i64()
+            .unwrap()
+                > id
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "sonarr",
+            "editqueue",
+            json!(["GroupFinalDelete", "", [id + 1, id + 2, id + 3]])
+        )
+        .await,
+        true
     );
 
     let queue = call(&app, "sonarr", "listgroups", json!([0])).await;

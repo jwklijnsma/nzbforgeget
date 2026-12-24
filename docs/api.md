@@ -15,7 +15,7 @@ curl -u sonarr:$KEY -H 'Content-Type: application/json' \
 | `version` | `21.1`: new enough for every call current clients make. |
 | `config` | `MainDir`, `DestDir`, `InterDir`, `KeepHistory` and `Category<n>.Name` / `.DestDir` for each category. |
 | `status` | Download rate, remaining size, paused or not, free disk space. |
-| `append` | Adds a download: `(name, content, category, priority, addToTop, addPaused, dupeKey, dupeScore, dupeMode, parameters)`. `content` is the NZB file as base64. Gives the id of the download, or `-1` when the NZB can't be used. The form of NZBGet before 13, with the content last, works too. |
+| `append` | Adds a download: `(name, content, category, priority, addToTop, addPaused, dupeKey, dupeScore, dupeMode, parameters)`. `content` is the NZB file as base64 (Sonarr, Radarr), the file as it is, or an `http(s)` address to fetch it from (Prowlarr with *Redirect* on). Gives the id of the download, or `-1` when the NZB can't be used; the server's log says why. The form of NZBGet before 13, with the content last, works too. |
 | `listgroups` | The queue: downloads that are waiting, paused, being fetched or being repaired and unpacked. |
 | `history` | Finished and failed downloads, with `ParStatus`, `UnpackStatus`, `MoveStatus`, `DeleteStatus` and `DestDir`. `history(true)` includes hidden ones. |
 | `editqueue` | `(command, text, [ids])` or the older `(command, offset, text, id)`. See below. |
@@ -39,7 +39,6 @@ A call that is not known gives a JSON-RPC error.
 ## Differences from NZBGet
 
 - Each user has a queue and history of their own; an admin user sees everyone's.
-- `append` takes the NZB itself, not an address to fetch it from.
 - There is no XML-RPC, no speed limit (`rate` answers `false`), no scripts, feeds or duplicate handling.
 - Priority decides the order of the queue; one download is fetched at a time, with all connections.
 
