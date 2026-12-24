@@ -7,7 +7,7 @@ until `NZBFORGEGET_OIDC_ISSUER` is set.
 
 | | Without single sign-on | With single sign-on |
 |---|---|---|
-| **Web page** | Sign in with an API key | Sign in at the provider. The API-key box is gone, and the server refuses API keys on the web page (`/web`). |
+| **Web page** | Sign in with an API key | Sign in at the provider. The API-key box is gone, and the server refuses API keys on the web page (`/web`), unless `NZBFORGEGET_LOCAL_LOGIN=1`. |
 | **Sonarr, Radarr, Prowlarr** | User name and API key | The same. `/jsonrpc` keeps working on API keys. |
 | **Download links** (`/d/...`) | Work without signing in | The same |
 | **Users** | Made with `create-user` | Made on the first login |
@@ -28,6 +28,7 @@ provider must put a `groups` claim in the ID token.
 | `NZBFORGEGET_OIDC_ALLOWED_GROUPS` | everyone | Comma-separated groups that may sign in. |
 | `NZBFORGEGET_OIDC_ADMIN_GROUPS` | – | Comma-separated groups whose members are admins. When set, a user gains and loses admin with the group at every login. |
 | `NZBFORGEGET_OIDC_SESSION_HOURS` | `12` | How long a login lasts. |
+| `NZBFORGEGET_LOCAL_LOGIN` | off | `1` puts the API-key box back on the sign-in page, under the single sign-on button, and lets `/web` take API keys again. For people without an account at the provider, such as a guest made with `nzbforgeget create-user guest`. Every user with an API key can then sign in this way, the first admin too. |
 
 If the issuer is set but a required value is missing, signing in fails with a message in the log; the page
 does not fall back to API keys.

@@ -32,13 +32,13 @@ pub fn fail<T>(status: StatusCode, detail: impl Into<String>) -> Result<T, Fail>
 }
 
 /// The user of this request: of the X-Api-Key header or, with single sign-on on, of the browser's
-/// session. With single sign-on on, API keys are not a way into the web page; they stay what
-/// Sonarr and Radarr use on `/jsonrpc`.
+/// session. With single sign-on on, API keys are a way into the web page only when local login is
+/// switched on; they always stay what Sonarr and Radarr use on `/jsonrpc`.
 async fn user(request: &Request) -> Result<User, Fail> {
     let config = laravel::config();
     let sso = config.section::<Sso>();
-    if !sso.enabled() {
-        let key = request.header("x-api-key").unwrap_or_default();
+    let key = request.header("x-api-key").unwrap_or_default();
+    if !sso.enabled() || (sso.local_login() && !key.is_empty()) {
         return match jobs::user_by_key(key, None).await? {
             Some(user) => Ok(user),
             None => fail(StatusCode::UNAUTHORIZED, "Invalid API key"),

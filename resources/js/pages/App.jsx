@@ -46,7 +46,7 @@ function makeApi(key) {
   };
 }
 
-function SignIn({ onKey, sso }) {
+function SignIn({ onKey, sso, local }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const submit = async () => {
@@ -58,13 +58,11 @@ function SignIn({ onKey, sso }) {
   return (
     <main className="signin">
       <h1>nzb<b>forgeget</b></h1>
-      {sso ? (
-        // With single sign-on on, the API key is not a way into the web page (keys stay valid for Sonarr, Radarr, scripts).
-        <p><a className="btn" href="/auth/login">Sign in with single sign-on</a></p>
-      ) : (
+      {sso && <p><a className="btn" href="/auth/login">Sign in with single sign-on</a></p>}
+      {local && (
         <>
-          <p>Enter your API key to add and see your downloads.</p>
-          <input type="password" value={value} placeholder="API key" autoFocus aria-label="API key"
+          <p>{sso ? "Or sign in with your API key:" : "Enter your API key to add and see your downloads."}</p>
+          <input type="password" value={value} placeholder="API key" autoFocus={!sso} aria-label="API key"
             onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
           <button onClick={submit}>Sign in</button>
         </>
@@ -375,32 +373,38 @@ function FragmentRow({ job, open, onShow, act, owners }) {
 export default function App() {
   const shared = window.location.pathname.match(/^\/d\/([0-9a-f]{48})$/);
   const [sso, setSso] = useState(null); // null until the server has said whether single sign-on is on
+  const [local, setLocal] = useState(true); // whether an API key is a way in
   const [key, setKey] = useState(remembered);
   const [me, setMe] = useState(null);
   const [checked, setChecked] = useState(false);
   const [page, setPage] = useState("downloads");
-  // With single sign-on the session cookie signs in, not a key.
-  const api = useMemo(() => makeApi(sso ? "" : key), [key, sso]);
+  // A key signs in where it may; otherwise the single sign-on session of this browser does.
+  const api = useMemo(() => makeApi(local ? key : ""), [key, local]);
 
   useEffect(() => {
     if (shared) return;
-    fetch("/web/sso").then((r) => r.json()).then((d) => setSso(!!d.enabled)).catch(() => setSso(false));
+    fetch("/web/sso").then((r) => r.json())
+      .then((d) => { setLocal(d.local !== false); setSso(!!d.enabled); })
+      .catch(() => setSso(false));
   }, []);
 
   const signedOut = () => {
+    const withKey = local && key;
     remember(""); setKey(""); setMe(null);
-    if (sso) window.location.href = "/auth/logout";
+    if (sso && !withKey) window.location.href = "/auth/logout";
   };
 
   useEffect(() => {
     if (shared || sso === null) return;
     if (!sso && !key) { setChecked(true); return; }
-    api("/web/me").then(setMe).catch(() => { if (!sso) { remember(""); setKey(""); } }).finally(() => setChecked(true));
-  }, [api, key, sso]);
+    // A key that is no longer good is dropped; with single sign-on the session gets its turn next.
+    api("/web/me").then((found) => { setMe(found); setChecked(true); })
+      .catch(() => { if (local && key) { remember(""); setKey(""); if (!sso) setChecked(true); } else setChecked(true); });
+  }, [api, key, sso, local]);
 
   if (shared) return <Shared token={shared[1]} />;
   if (sso === null || !checked) return null;
-  if (!me) return <SignIn sso={sso} onKey={(k) => { remember(k); setChecked(false); setKey(k); }} />;
+  if (!me) return <SignIn sso={sso} local={local} onKey={(k) => { remember(k); setChecked(false); setKey(k); }} />;
   return (
     <div className="app">
       <header className="topbar">
