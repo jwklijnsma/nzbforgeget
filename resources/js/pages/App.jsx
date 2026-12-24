@@ -206,60 +206,144 @@ function Upload({ api, me, onAdded }) {
   );
 }
 
-function Downloads({ api, me }) {
-  const [everybody, setEverybody] = useState(false);
+// A list of downloads that refreshes itself; a row opens to show the link and the files.
+function useJobs(api, path) {
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(null); // details of one download
   const [error, setError] = useState("");
-  const load = useCallback(() => api(`/web/jobs${everybody ? "?all=1" : ""}`).then((d) => { setData(d); setError(""); }).catch((e) => setError(e.message)), [api, everybody]);
+  const load = useCallback(() => api(path).then((d) => { setData(d); setError(""); }).catch((e) => setError(e.message)), [api, path]);
   useEffect(() => {
     load();
     const timer = setInterval(load, 2000);
     return () => clearInterval(timer);
   }, [load]);
-  const act = async (e, path, method = "POST") => {
+  const act = async (e, target, method = "POST") => {
     e.stopPropagation();
-    try { await api(path, { method }); } catch (err) { setError(err.message); }
+    try { await api(target, { method }); } catch (err) { setError(err.message); }
     load();
   };
   const show = async (job) => {
     if (open?.id === job.id) { setOpen(null); return; }
     try { setOpen(await api(`/web/jobs/${job.id}`)); } catch (e) { setError(e.message); }
   };
+  return { data, open, error, load, act, show };
+}
+
+function JobTable({ jobs, open, show, act, owners, empty }) {
+  if (jobs && !jobs.length) return <p className="empty">{empty}</p>;
+  return (
+    <table className="jobs">
+      <thead><tr><th>Name</th>{owners && <th className="c-owner">User</th>}<th className="c-state">Status</th><th className="num c-size">Size</th><th className="c-date">Added</th><th className="c-act" /></tr></thead>
+      <tbody>
+        {jobs?.map((j) => (
+          <FragmentRow key={j.id} job={j} open={open?.id === j.id ? open : null} onShow={() => show(j)} act={act} owners={owners} />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Downloads({ api, me }) {
+  const { data, open, error, load, act, show } = useJobs(api, "/web/jobs");
   const status = data?.status;
   return (
     <main className="wrap">
       <Upload api={api} me={me} onAdded={load} />
       <div className="toolbar">
-        <h2>{everybody ? "All downloads" : "My downloads"}</h2>
+        <h2>My downloads</h2>
         {status && <span className="count">{status.paused ? "Paused" : status.rate ? `${fmtSize(status.rate)}/s over ${status.connections} connections` : "Idle"} · {fmtSize(status.free)} free</span>}
-        <span className="right">
-          {me.is_admin && <label><input type="checkbox" checked={everybody} onChange={(e) => setEverybody(e.target.checked)} /> Everybody's</label>}
-          {me.is_admin && status && <button className="link" onClick={(e) => act(e, `/web/downloading/${status.paused ? "resume" : "pause"}`)}>{status.paused ? "Resume all" : "Pause all"}</button>}
-        </span>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      {data && !data.jobs.length ? <p className="empty">Nothing here yet. Add an NZB file above; Sonarr and Radarr add theirs through the NZBGet API.</p> : (
-        <table className="jobs">
-          <thead><tr><th>Name</th><th className="c-state">Status</th><th className="num c-size">Size</th><th className="c-date">Added</th><th className="c-act" /></tr></thead>
-          <tbody>
-            {data?.jobs.map((j) => (
-              <FragmentRow key={j.id} job={j} open={open?.id === j.id ? open : null} onShow={() => show(j)} act={act} />
-            ))}
-          </tbody>
-        </table>
-      )}
+      <JobTable jobs={data?.jobs} open={open} show={show} act={act}
+        empty="Nothing here yet. Add an NZB file above; Sonarr and Radarr add theirs through the NZBGet API." />
     </main>
   );
 }
 
-function FragmentRow({ job, open, onShow, act }) {
+const fmtUptime = (s) => (s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`);
+
+// The admin page: what the downloader is doing right now, and everybody's downloads.
+function Admin({ api }) {
+  const { data, open, error, act, show } = useJobs(api, "/web/admin");
+  const [filter, setFilter] = useState("active");
+  const [who, setWho] = useState("");
+  if (!data) return <main className="wrap">{error && <p className="error" role="alert">{error}</p>}</main>;
+  const s = data.status;
+  const fetching = data.jobs.find((j) => j.id === s.fetching);
+  const processing = data.jobs.find((j) => j.id === s.processing);
+  const shown = data.jobs.filter((j) => (!who || j.owner === who)
+    && (filter === "all" || (filter === "active" ? busy(j) : j.status === filter)));
+  const tab = (value, label, n) => (
+    <button key={value} className={`chip ${filter === value ? "on" : ""}`} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}{n != null && ` ${n}`}</button>
+  );
+  const active = s.waiting + s.paused_jobs + s.unpacking + (s.fetching ? 1 : 0);
+  return (
+    <main className="wrap">
+      <div className="cards">
+        <section className="card now">
+          <div className="cardhead">
+            <h3>Downloader</h3>
+            <button className="btn" onClick={(e) => act(e, `/web/downloading/${s.paused ? "resume" : "pause"}`)}>{s.paused ? "Resume all" : "Pause all"}</button>
+          </div>
+          {!s.server ? <p className="error">No news server is set up (NNTP_HOST).</p>
+            : s.paused ? <p><b>Paused.</b> Nothing is fetched until you resume.</p>
+            : fetching ? (
+              <>
+                <p className="what"><b>{fetching.name}</b>{fetching.owner && <span className="tag">{fetching.owner}</span>}</p>
+                <Progress job={fetching} />
+              </>
+            ) : <p className="count">Idle: nothing to fetch.</p>}
+          {processing && (
+            <p className="what">{processing.state}: <b>{processing.name}</b>{processing.owner && <span className="tag">{processing.owner}</span>}</p>
+          )}
+        </section>
+        <section className="card">
+          <h3>Right now</h3>
+          <dl className="facts">
+            <dt>Speed</dt><dd>{fmtSize(s.rate)}/s</dd>
+            <dt>Connections</dt><dd>{s.connections} of {s.max_connections}</dd>
+            <dt>News server</dt><dd>{s.server || "–"}</dd>
+            <dt>Free space</dt><dd>{fmtSize(s.free)}</dd>
+            <dt>Running for</dt><dd>{fmtUptime(s.uptime)}</dd>
+          </dl>
+        </section>
+        <section className="card">
+          <h3>Users</h3>
+          <table className="plain">
+            <thead><tr><th>User</th><th className="num">Active</th><th className="num">Downloads</th><th className="num">Size</th></tr></thead>
+            <tbody>
+              {data.users.map((u) => (
+                <tr key={u.username} className={who === u.username ? "sel" : ""}>
+                  <td><button className="link" aria-pressed={who === u.username} onClick={() => setWho(who === u.username ? "" : u.username)}>{u.username}</button>{u.is_admin && <span className="tag">admin</span>}</td>
+                  <td className="num">{u.active}</td><td className="num">{u.downloads}</td><td className="num">{fmtSize(u.bytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <div className="toolbar">
+        <h2>{who ? `Downloads of ${who}` : "All downloads"}</h2>
+        {who && <button className="link" onClick={() => setWho("")}>Show everybody</button>}
+        <span className="right chips">
+          {tab("active", "Active", active)}{tab("done", "Done", s.done)}{tab("failed", "Failed", s.failed)}{tab("all", "All", data.jobs.length)}
+        </span>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+      <JobTable jobs={shown} open={open} show={show} act={act} owners
+        empty={filter === "active" ? "Nothing is waiting or being fetched." : "No downloads here."} />
+    </main>
+  );
+}
+
+function FragmentRow({ job, open, onShow, act, owners }) {
   return (
     <>
       <tr className={open ? "sel" : ""} onClick={onShow}>
         <td className="name"><button className="link" aria-expanded={!!open}>{job.name}</button>{job.category && <span className="tag">{job.category}</span>}{job.source === "api" && <span className="tag">API</span>}</td>
+        {owners && <td className="c-owner">{job.owner || "–"}</td>}
         <td><Progress job={job} /></td>
-        <td className="num">{fmtSize(job.total)}</td>
+        <td className="num c-size">{fmtSize(job.total)}</td>
         <td className="c-date">{fmtDate(job.added)}</td>
         <td className="c-act">
           <CopyLink job={job} />
@@ -270,7 +354,7 @@ function FragmentRow({ job, open, onShow, act }) {
         </td>
       </tr>
       {open && (
-        <tr className="detail"><td colSpan={5}>
+        <tr className="detail"><td colSpan={owners ? 6 : 5}>
           <p>Download link: <a href={job.link}>{fullLink(job)}</a></p>
           {job.status === "done" ? <Files job={open} base={job.link} /> : <p className="count">{job.message || "The files appear here when the download is done."}</p>}
         </td></tr>
@@ -283,6 +367,7 @@ export default function App() {
   const shared = window.location.pathname.match(/^\/d\/([0-9a-f]{48})$/);
   const [key, setKey] = useState(remembered);
   const [me, setMe] = useState(null);
+  const [page, setPage] = useState("downloads");
   const api = useMemo(() => makeApi(key), [key]);
   const signedOut = () => { remember(""); setKey(""); setMe(null); };
 
@@ -298,9 +383,13 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <span className="logo">nzb<b>forgeget</b></span>
-        <nav><button onClick={signedOut}>Sign out ({me.username})</button></nav>
+        <nav>
+          {me.is_admin && <button className={page === "downloads" ? "on" : ""} aria-current={page === "downloads" ? "page" : undefined} onClick={() => setPage("downloads")}>Downloads</button>}
+          {me.is_admin && <button className={page === "admin" ? "on" : ""} aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>Admin</button>}
+          <button onClick={signedOut}>Sign out ({me.username})</button>
+        </nav>
       </header>
-      <Downloads api={api} me={me} />
+      {me.is_admin && page === "admin" ? <Admin api={api} /> : <Downloads api={api} me={me} />}
     </div>
   );
 }

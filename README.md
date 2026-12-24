@@ -18,7 +18,8 @@ Documentation: <https://jwklijnsma.github.io/nzbforgeget/>
 | **Fast** | All connections fetch at once; every article is decoded and written straight to its place in the file |
 | **Only what is needed** | Recovery files are fetched only when something is missing; a download that can't be repaired stops early and is reported as failed |
 | **Repair and unpack** | `par2`, RAR, 7z, zip, split files; the result moves to `DEST_DIR/<category>/<name>` |
-| **Personal** | Every user has an API key and their own downloads; admins see all |
+| **Personal** | Every user has an API key and their own downloads |
+| **Admin page** | What is being fetched and unpacked right now, speed, users, and everybody's downloads with live progress |
 | **Download links** | `/d/<token>` shows the progress and the files: one by one (resumable) or all as a `.tar` |
 
 ## Run it

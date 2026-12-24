@@ -1,5 +1,6 @@
 //! The JSON API of the web page (`/web/...`).
 
+use laravel::db::{self, col};
 use laravel::http::{IntoResponse, Request, Response, StatusCode};
 use laravel::prelude::*;
 use serde_json::{Value, json};
@@ -109,6 +110,66 @@ pub async fn list(engine: Inject<Engine>, request: Request) -> Reply {
         "status": {
             "paused": engine.paused(), "rate": live.rate, "connections": live.connections,
             "free": engine.free_space(), "uptime": engine.uptime(),
+        },
+    })))
+}
+
+/// The admin page: what the downloader is doing, every user and everybody's downloads.
+pub async fn admin(engine: Inject<Engine>, request: Request) -> Reply {
+    if !user(&request).await?.is_admin {
+        return fail(StatusCode::FORBIDDEN, "Admin only");
+    }
+    let live = engine.live();
+    let users: Vec<User> = db::table("users")
+        .order_by(col("username").asc())
+        .get()
+        .await?;
+    let all = jobs::list(None).await?;
+    let owner = |id: i64| {
+        users
+            .iter()
+            .find(|user| user.id == id)
+            .map(|user| user.username.clone())
+    };
+    let rows: Vec<Value> = all
+        .iter()
+        .rev()
+        .map(|job| {
+            let mut shown = view(job, &live);
+            // A user that was removed leaves their downloads behind.
+            shown["owner"] = owner(job.user_id).into();
+            shown
+        })
+        .collect();
+    let count = |states: &[&str]| {
+        all.iter()
+            .filter(|job| states.contains(&job.status.as_str()))
+            .count()
+    };
+    let people: Vec<Value> = users
+        .iter()
+        .map(|user| {
+            let theirs = all.iter().filter(|job| job.user_id == user.id);
+            json!({
+                "username": user.username, "is_admin": user.is_admin,
+                "downloads": theirs.clone().count(),
+                "active": theirs.clone().filter(|job| !job.finished()).count(),
+                "bytes": theirs.map(|job| job.total_bytes.max(0)).sum::<i64>(),
+            })
+        })
+        .collect();
+    let settings = engine.settings();
+    Ok(Json(json!({
+        "jobs": rows,
+        "users": people,
+        "status": {
+            "paused": engine.paused(), "server": settings.server.as_ref().map(|server| server.host.clone()),
+            "rate": live.rate, "connections": live.connections, "max_connections": settings.connections,
+            "free": engine.free_space(), "uptime": engine.uptime(),
+            "fetching": live.job, "processing": live.post.map(|(id, _)| id),
+            "waiting": count(&[QUEUED, DOWNLOADING]).saturating_sub(usize::from(live.job.is_some())),
+            "paused_jobs": count(&[PAUSED]), "unpacking": count(&[PROCESSING]),
+            "done": count(&[jobs::DONE]), "failed": count(&[FAILED]),
         },
     })))
 }
