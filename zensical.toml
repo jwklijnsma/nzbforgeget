@@ -24,6 +24,7 @@ nav = [
   ] },
   { "Usage" = [
     { "Web page and download links" = "web.md" },
+    { "Single sign-on" = "sso.md" },
     { "NZBGet API" = "api.md" },
   ] },
   { "Reference" = [

@@ -52,7 +52,8 @@ downloads under the same path as nzbforgeget does: [details](docs/sonarr-radarr.
 
 ## Settings
 
-Environment variables; the full list is in [docs/configuration.md](docs/configuration.md).
+Environment variables; the full list is in [docs/configuration.md](docs/configuration.md). Signing in with
+authentik, Keycloak or another OpenID Connect provider: [docs/sso.md](docs/sso.md).
 
 | Option | Default | What it does |
 |---|---|---|

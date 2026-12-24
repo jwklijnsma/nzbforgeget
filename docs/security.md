@@ -14,7 +14,7 @@ the internet directly: API keys and download links travel in requests, and there
 | **Archives** | Unpacked by `unrar`, 7-Zip or `unar` into a folder of their own. Links inside a result are not followed when files are listed or sent. |
 | **The news server** | Treated as a third party: one article may take at most 32 MB, an article can't write beyond 1 TiB into a file, message ids with spaces or control characters are dropped so they can't add NNTP commands. TLS certificates are checked. |
 | **NZB files** | Limited in size (`MAX_NZB_MB`). `append` fetches an NZB from an address only for a signed-in user, with a time limit, and never logs the address (it holds the indexer's key). `FETCH_URLS=0` switches that off. |
-| **Browser** | Content-Security-Policy (own origin only), `X-Frame-Options: DENY`, `nosniff`, no referrer; API answers and downloads are never cached. No cookies are used for signing in, so there is nothing for another site to ride on. |
+| **Browser** | Content-Security-Policy (own origin only), `X-Frame-Options: DENY`, `nosniff`, no referrer; API answers and downloads are never cached. Without single sign-on no cookies are used for signing in, so there is nothing for another site to ride on. With [single sign-on](sso.md) the session cookie is `HttpOnly` and `SameSite=Lax`, and `/web` also wants a header only the page itself can send. |
 | **Container** | Runs as a non-root user with all capabilities dropped (Podman unit). |
 
 ## What is left to you

@@ -33,9 +33,11 @@ const remember = (key) => { try { key ? sessionStorage.setItem("key", key) : ses
 
 function makeApi(key) {
   return async (path, opts = {}) => {
-    const res = await fetch(path, { ...opts, headers: { "X-Api-Key": key, ...(opts.headers || {}) } });
+    // With a key: that user. Without: the single sign-on session of this browser.
+    const auth = key ? { "X-Api-Key": key } : { "X-Requested-With": "nzbforgeget" };
+    const res = await fetch(path, { ...opts, headers: { ...auth, ...(opts.headers || {}) } });
     if (!res.ok) {
-      if (res.status === 401) throw new Error("That API key was not accepted.");
+      if (res.status === 401) throw new Error(key ? "That API key was not accepted." : "You are not signed in.");
       if (res.status === 413) throw new Error("That file is too large.");
       const detail = await res.json().then((j) => j.detail).catch(() => null);
       throw new Error(typeof detail === "string" ? detail : `Request failed (${res.status}).`);
@@ -44,7 +46,7 @@ function makeApi(key) {
   };
 }
 
-function SignIn({ onKey }) {
+function SignIn({ onKey, sso }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const submit = async () => {
@@ -56,10 +58,17 @@ function SignIn({ onKey }) {
   return (
     <main className="signin">
       <h1>nzb<b>forgeget</b></h1>
-      <p>Enter your API key to add and see your downloads.</p>
-      <input type="password" value={value} placeholder="API key" autoFocus aria-label="API key"
-        onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
-      <button onClick={submit}>Sign in</button>
+      {sso ? (
+        // With single sign-on on, the API key is not a way into the web page (keys stay valid for Sonarr, Radarr, scripts).
+        <p><a className="btn" href="/auth/login">Sign in with single sign-on</a></p>
+      ) : (
+        <>
+          <p>Enter your API key to add and see your downloads.</p>
+          <input type="password" value={value} placeholder="API key" autoFocus aria-label="API key"
+            onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
+          <button onClick={submit}>Sign in</button>
+        </>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
     </main>
   );
@@ -365,20 +374,33 @@ function FragmentRow({ job, open, onShow, act, owners }) {
 
 export default function App() {
   const shared = window.location.pathname.match(/^\/d\/([0-9a-f]{48})$/);
+  const [sso, setSso] = useState(null); // null until the server has said whether single sign-on is on
   const [key, setKey] = useState(remembered);
   const [me, setMe] = useState(null);
+  const [checked, setChecked] = useState(false);
   const [page, setPage] = useState("downloads");
-  const api = useMemo(() => makeApi(key), [key]);
-  const signedOut = () => { remember(""); setKey(""); setMe(null); };
+  // With single sign-on the session cookie signs in, not a key.
+  const api = useMemo(() => makeApi(sso ? "" : key), [key, sso]);
 
   useEffect(() => {
-    if (!key || shared) return;
-    api("/web/me").then(setMe).catch(signedOut);
-  }, [api, key]);
+    if (shared) return;
+    fetch("/web/sso").then((r) => r.json()).then((d) => setSso(!!d.enabled)).catch(() => setSso(false));
+  }, []);
+
+  const signedOut = () => {
+    remember(""); setKey(""); setMe(null);
+    if (sso) window.location.href = "/auth/logout";
+  };
+
+  useEffect(() => {
+    if (shared || sso === null) return;
+    if (!sso && !key) { setChecked(true); return; }
+    api("/web/me").then(setMe).catch(() => { if (!sso) { remember(""); setKey(""); } }).finally(() => setChecked(true));
+  }, [api, key, sso]);
 
   if (shared) return <Shared token={shared[1]} />;
-  if (!key) return <SignIn onKey={(k) => { remember(k); setKey(k); }} />;
-  if (!me) return null;
+  if (sso === null || !checked) return null;
+  if (!me) return <SignIn sso={sso} onKey={(k) => { remember(k); setChecked(false); setKey(k); }} />;
   return (
     <div className="app">
       <header className="topbar">

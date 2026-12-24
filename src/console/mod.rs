@@ -111,6 +111,9 @@ pub async fn delete_user(name: String, console: &mut Console) -> laravel::Result
         console.error(format!("No such user: {name}"));
         return Ok(1);
     }
+    // Marks of users that are gone, so a later user with the same number is not taken for one.
+    crate::schema::statement("DELETE FROM sso_users WHERE user_id NOT IN (SELECT id FROM users)")
+        .await?;
     console.success(format!("Removed {name}."));
     Ok(0)
 }

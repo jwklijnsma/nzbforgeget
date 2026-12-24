@@ -1,6 +1,8 @@
 # Web page and download links
 
 Open `http://<host>:6789/` and sign in with your API key. The key is kept for this browser tab only.
+With [single sign-on](sso.md) on, you sign in at your identity provider instead and API keys are not
+accepted on the web page.
 
 ![The downloads of a user, one opened to show its files](img/downloads.png)
 

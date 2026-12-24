@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::engine::{Engine, Live};
 use crate::jobs::{self, DOWNLOADING, FAILED, Job, PAUSED, PROCESSING, QUEUED, User};
+use crate::sso::{self, Sso};
 
 /// An error as the web page reads it: a status and `{"detail": "..."}`.
 pub struct Fail(pub StatusCode, pub String);
@@ -30,12 +31,36 @@ pub fn fail<T>(status: StatusCode, detail: impl Into<String>) -> Result<T, Fail>
     Err(Fail(status, detail.into()))
 }
 
-/// The user of the X-Api-Key header.
+/// The user of this request: of the X-Api-Key header or, with single sign-on on, of the browser's
+/// session. With single sign-on on, API keys are not a way into the web page; they stay what
+/// Sonarr and Radarr use on `/jsonrpc`.
 async fn user(request: &Request) -> Result<User, Fail> {
-    let key = request.header("x-api-key").unwrap_or_default();
-    match jobs::user_by_key(key, None).await? {
-        Some(user) => Ok(user),
-        None => fail(StatusCode::UNAUTHORIZED, "Invalid API key"),
+    let config = laravel::config();
+    let sso = config.section::<Sso>();
+    if !sso.enabled() {
+        let key = request.header("x-api-key").unwrap_or_default();
+        return match jobs::user_by_key(key, None).await? {
+            Some(user) => Ok(user),
+            None => fail(StatusCode::UNAUTHORIZED, "Invalid API key"),
+        };
+    }
+    let Some(session) = sso::session(sso, request).await? else {
+        return fail(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    // A session cookie travels with requests other sites make; this header does not.
+    if request.header("x-requested-with") != Some("nzbforgeget") {
+        return fail(StatusCode::FORBIDDEN, "Not a request from the web page");
+    }
+    let found: Option<User> = db::table("users")
+        .filter(col("username").eq(session.user))
+        .first()
+        .await?;
+    match found {
+        Some(user) if sso::is_sso_user(user.id).await? => Ok(user),
+        _ => fail(
+            StatusCode::UNAUTHORIZED,
+            "This account has no user here any more",
+        ),
     }
 }
 
