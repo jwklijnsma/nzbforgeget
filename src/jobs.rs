@@ -126,7 +126,9 @@ pub struct New<'a> {
 
 /// Checks an NZB and puts it in the queue. The error text is for the person who sent it.
 pub async fn add(settings: &Settings, new: New<'_>, content: &[u8]) -> Result<Job, String> {
-    let text = std::str::from_utf8(content).map_err(|_| "the NZB is not text".to_string())?;
+    // Older NZB files are Latin-1 or start with a byte order mark; the ids and sizes are ASCII.
+    let text = String::from_utf8_lossy(content);
+    let text = text.trim_start_matches('\u{feff}');
     let parsed = nzb::parse(text)?;
     let name = new.name.trim();
     let name = name.strip_suffix(".nzb").unwrap_or(name);
@@ -173,7 +175,7 @@ pub async fn add(settings: &Settings, new: New<'_>, content: &[u8]) -> Result<Jo
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(&path, content).await
+        tokio::fs::write(&path, text).await
     };
     if let Err(error) = written.await {
         let _ = db::table("jobs").filter(col("id").eq(id)).delete().await;
