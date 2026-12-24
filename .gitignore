@@ -1,0 +1,15 @@
+site/
+__pycache__/
+*.db
+.env
+.cache/
+
+# Rust build output
+/target/
+
+/public/build/
+/public/hot
+node_modules/
+
+# Downloads and work in progress of a local run
+/data/

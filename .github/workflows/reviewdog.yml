@@ -1,0 +1,64 @@
+# Lint with reviewdog: findings show up as PR review comments and as
+# check annotations on pushes to main. Non-blocking (fail-level none).
+name: reviewdog
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+concurrency:
+  group: reviewdog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reviewdog:
+    name: reviewdog
+    runs-on: ${{ (vars.SELF_HOSTED_RUNNER == 'true' && !github.event.pull_request.head.repo.fork) && fromJSON('["self-hosted","projects"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RD_REPORTER: ${{ github.event_name == 'pull_request' && 'github-pr-review' || 'github-check' }}
+      RD_FILTER: ${{ github.event_name == 'pull_request' && 'added' || 'nofilter' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: v0.21.3
+
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/914e7df21a07ef503a81201c76d2b11c789d3fca/scripts/download-actionlint.bash) 1.7.12 /tmp
+          /tmp/actionlint -oneline > /tmp/actionlint.txt || true
+          reviewdog -name=actionlint -efm='%f:%l:%c: %m' \
+            -reporter="$RD_REPORTER" -filter-mode="$RD_FILTER" -level=warning < /tmp/actionlint.txt
+
+      - name: shellcheck
+        run: |
+          git ls-files -z '*.sh' '*.bash' | xargs -0 -r shellcheck -f checkstyle > /tmp/shellcheck.xml || true
+          reviewdog -name=shellcheck -f=checkstyle \
+            -reporter="$RD_REPORTER" -filter-mode="$RD_FILTER" -level=warning < /tmp/shellcheck.xml
+
+      - name: hadolint
+        run: |
+          curl -sSfL -o /tmp/hadolint https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-Linux-x86_64
+          echo "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507  /tmp/hadolint" | sha256sum -c -
+          chmod +x /tmp/hadolint
+          git ls-files | grep -iE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' \
+            | xargs -r /tmp/hadolint -f checkstyle --no-fail > /tmp/hadolint.xml || true
+          reviewdog -name=hadolint -f=checkstyle \
+            -reporter="$RD_REPORTER" -filter-mode="$RD_FILTER" -level=warning < /tmp/hadolint.xml
+
+      - name: yamllint
+        run: |
+          pipx install yamllint==1.38.0
+          yamllint -f parsable -d "{extends: relaxed, ignore: '**/templates/**', rules: {line-length: disable}}" . > /tmp/yamllint.txt || true
+          reviewdog -name=yamllint -efm='%f:%l:%c: %m' \
+            -reporter="$RD_REPORTER" -filter-mode="$RD_FILTER" -level=warning < /tmp/yamllint.txt

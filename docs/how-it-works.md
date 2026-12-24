@@ -1,0 +1,53 @@
+# How it works
+
+One process does everything: it answers the NZBGet API and the web page, fetches articles, and repairs and
+unpacks next to that.
+
+```mermaid
+flowchart LR
+  A[Sonarr / Radarr<br>NZBGet API] --> Q[(queue<br>SQLite)]
+  W[Web page<br>NZB upload] --> Q
+  Q --> D[Downloader<br>all connections]
+  D -->|decode yEnc, write in place| I[inter/&lt;id&gt;/]
+  I --> P[Repair · unpack · move]
+  P --> C[DEST_DIR/&lt;category&gt;/&lt;name&gt;]
+  C --> L[Download link<br>/d/&lt;token&gt;]
+  C --> A
+```
+
+## Fetching
+
+1. The next download is the one with the highest priority, oldest first. One download is fetched at a time.
+2. Its NZB lists files and the articles each file is made of. Every connection takes the next article from
+   one shared list, so all of them stay busy until the last article.
+3. An article is yEnc text. It is decoded and written straight to its position in the file (the article says
+   where it belongs), so files are complete the moment their last article arrives. Nothing is kept in memory
+   beyond the articles in flight, and nothing is assembled afterwards.
+4. The file gets the name the articles carry, which is right even when the subject line in the NZB is scrambled.
+5. Recovery volumes (`name.vol003+04.par2`) are left for last and only fetched when an article was missing
+   or failed its checksum. A healthy download never fetches them.
+6. When more is missing than the recovery volumes can repair, the download stops early and is reported
+   with `DeleteStatus: HEALTH`. Sonarr and Radarr then mark the release as failed and search for another.
+
+The work folder keeps a small note of the files that are finished, so after a restart or a pause only the
+unfinished files are fetched again.
+
+## After fetching
+
+Repair, unpack and move run next to the downloader, so the next download starts while the previous one is
+unpacked.
+
+1. **Repair** (`par2`), only when something was missing or damaged, or when files have no usable names
+   (par2 knows the real ones).
+2. **Unpack**: RAR sets, 7z and zip with `unrar`, 7-Zip or `unar`; split files (`.001`, `.002`…) are joined.
+   A password in the NZB (`<meta type="password">`) is used. The archives are removed when unpacking worked.
+3. **Tidy**: `.par2` and `.sfv` files go.
+4. **Move** to `DEST_DIR/<category>/<name>`.
+
+A download whose repair or unpack fails is reported as failed and its files are removed.
+
+## Why it is small
+
+There is no scheduler, no scripts, no feeds and no article cache to tune: settings are a handful of
+environment variables. The queue is a table in SQLite; the progress of the download in flight is kept in
+memory and written down when it changes state.

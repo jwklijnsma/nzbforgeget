@@ -1,0 +1,54 @@
+# NZBGet API
+
+`POST /jsonrpc` takes JSON-RPC calls the way NZBGet does. The login is a user name with that user's API key
+as password, as HTTP basic auth or in the address (`POST /<name>:<key>/jsonrpc`).
+
+```bash
+curl -u sonarr:$KEY -H 'Content-Type: application/json' \
+  -d '{"method": "listgroups", "params": [0]}' http://localhost:6789/jsonrpc
+```
+
+## Calls
+
+| Method | What it does |
+|---|---|
+| `version` | `21.1`: new enough for every call current clients make. |
+| `config` | `MainDir`, `DestDir`, `InterDir`, `KeepHistory` and `Category<n>.Name` / `.DestDir` for each category. |
+| `status` | Download rate, remaining size, paused or not, free disk space. |
+| `append` | Adds a download: `(name, content, category, priority, addToTop, addPaused, dupeKey, dupeScore, dupeMode, parameters)`. `content` is the NZB file as base64. Gives the id of the download, or `-1` when the NZB can't be used. The form of NZBGet before 13, with the content last, works too. |
+| `listgroups` | The queue: downloads that are waiting, paused, being fetched or being repaired and unpacked. |
+| `history` | Finished and failed downloads, with `ParStatus`, `UnpackStatus`, `MoveStatus`, `DeleteStatus` and `DestDir`. `history(true)` includes hidden ones. |
+| `editqueue` | `(command, text, [ids])` or the older `(command, offset, text, id)`. See below. |
+| `pausedownload` / `resumedownload` | Stops and starts the downloader (admin users only). |
+
+`editqueue` commands:
+
+| Command | What it does |
+|---|---|
+| `GroupPause`, `GroupResume` | Pauses or resumes a download. |
+| `GroupDelete`, `GroupFinalDelete` | Removes a download from the queue, with what it fetched. |
+| `GroupSetCategory`, `GroupSetPriority`, `GroupSetName` | Changes a waiting download. |
+| `GroupSetParameter` | Sets a parameter (`name=value`); Sonarr and Radarr keep their own id there. |
+| `HistoryDelete` | Hides a download from the history. Its files stay; hidden entries are forgotten after 30 days. |
+| `HistoryFinalDelete` | Removes the entry at once. Its files stay. |
+| `HistoryRedownload`, `HistoryReturn`, `HistoryRetryFailed` | Puts the download back in the queue, to be fetched again. |
+
+Other calls some clients make (`log`, `listfiles`, `scan`, `writelog`…) answer with an empty list or `true`.
+A call that is not known gives a JSON-RPC error.
+
+## Differences from NZBGet
+
+- Each user has a queue and history of their own; an admin user sees everyone's.
+- `append` takes the NZB itself, not an address to fetch it from.
+- There is no XML-RPC, no speed limit (`rate` answers `false`), no scripts, feeds or duplicate handling.
+- Priority decides the order of the queue; one download is fetched at a time, with all connections.
+
+## The web page's API
+
+The web page uses `/web/...` with the key in an `X-Api-Key` header. Adding a download from a script:
+
+```bash
+curl -H "X-Api-Key: $KEY" -H 'Content-Type: application/x-nzb' --data-binary @file.nzb \
+  'http://localhost:6789/web/jobs?name=file.nzb&category=Movies'
+# {"id": 12, "state": "Queued", "link": "/d/5b1c…", …}
+```

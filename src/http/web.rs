@@ -1,0 +1,225 @@
+//! The JSON API of the web page (`/web/...`).
+
+use laravel::http::{IntoResponse, Request, Response, StatusCode};
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+use crate::engine::{Engine, Live};
+use crate::jobs::{self, DOWNLOADING, FAILED, Job, PAUSED, PROCESSING, QUEUED, User};
+
+/// An error as the web page reads it: a status and `{"detail": "..."}`.
+pub struct Fail(pub StatusCode, pub String);
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "detail": self.1 }))).into_response()
+    }
+}
+
+impl From<laravel::Error> for Fail {
+    fn from(error: laravel::Error) -> Self {
+        tracing::error!("web request failed: {error}");
+        Fail(StatusCode::INTERNAL_SERVER_ERROR, "Server error".into())
+    }
+}
+
+pub type Reply = Result<Json<Value>, Fail>;
+
+pub fn fail<T>(status: StatusCode, detail: impl Into<String>) -> Result<T, Fail> {
+    Err(Fail(status, detail.into()))
+}
+
+/// The user of the X-Api-Key header.
+async fn user(request: &Request) -> Result<User, Fail> {
+    let key = request.header("x-api-key").unwrap_or_default();
+    match jobs::user_by_key(key, None).await? {
+        Some(user) => Ok(user),
+        None => fail(StatusCode::UNAUTHORIZED, "Invalid API key"),
+    }
+}
+
+/// A download of this user; an admin may touch everybody's.
+async fn own(user: &User, id: i64) -> Result<Job, Fail> {
+    match jobs::find(id).await? {
+        Some(job) if job.user_id == user.id || user.is_admin => Ok(job),
+        _ => fail(StatusCode::NOT_FOUND, "No such download"),
+    }
+}
+
+/// A download as the web page shows it.
+pub fn view(job: &Job, live: &Live) -> Value {
+    let fetching = live.job == Some(job.id);
+    let total = job.total_bytes.max(0) as u64;
+    let remaining = if fetching {
+        live.remaining
+    } else if [QUEUED, PAUSED, DOWNLOADING].contains(&job.status.as_str()) {
+        (job.total_bytes - job.done_bytes - job.failed_bytes).max(0) as u64
+    } else {
+        0
+    };
+    let state = match (job.status.as_str(), live.post) {
+        (PROCESSING, Some((id, stage))) if id == job.id => stage,
+        (PROCESSING, _) => "Queued for unpacking",
+        (DOWNLOADING, _) if fetching => "Downloading",
+        (DOWNLOADING | QUEUED, _) => "Queued",
+        (PAUSED, _) => "Paused",
+        (FAILED, _) => "Failed",
+        _ => "Done",
+    };
+    json!({
+        "id": job.id, "name": job.name, "category": job.category, "status": job.status, "state": state,
+        "total": total, "remaining": remaining.min(total), "failed": job.failed_bytes,
+        "rate": if fetching { live.rate } else { 0 },
+        "message": job.message, "source": job.source, "added": job.added_at, "finished": job.finished_at,
+        "link": format!("/d/{}", job.token),
+    })
+}
+
+fn files(job: &Job) -> Vec<Value> {
+    jobs::result_files(job)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, size, _))| json!({ "index": index, "path": path, "size": size }))
+        .collect()
+}
+
+pub async fn me(engine: Inject<Engine>, request: Request) -> Reply {
+    let user = user(&request).await?;
+    let settings = engine.settings();
+    Ok(Json(json!({
+        "username": user.username, "is_admin": user.is_admin, "categories": settings.categories,
+        "link_days": settings.link_days, "server": settings.server.is_some(),
+    })))
+}
+
+#[laravel::query]
+struct ListParams {
+    all: Option<String>,
+}
+
+pub async fn list(engine: Inject<Engine>, request: Request) -> Reply {
+    let user = user(&request).await?;
+    let params: ListParams = request.query().await?;
+    let everybody = user.is_admin && params.all.as_deref() == Some("1");
+    let live = engine.live();
+    let jobs = jobs::list((!everybody).then_some(user.id)).await?;
+    let rows: Vec<Value> = jobs.iter().rev().map(|job| view(job, &live)).collect();
+    Ok(Json(json!({
+        "jobs": rows,
+        "status": {
+            "paused": engine.paused(), "rate": live.rate, "connections": live.connections,
+            "free": engine.free_space(), "uptime": engine.uptime(),
+        },
+    })))
+}
+
+#[laravel::query]
+struct UploadParams {
+    name: Option<String>,
+    category: Option<String>,
+}
+
+/// The body is the NZB file itself; its name and category are in the address.
+pub async fn upload(engine: Inject<Engine>, request: Request) -> Result<Response, Fail> {
+    let user = user(&request).await?;
+    let params: UploadParams = request.query().await?;
+    let category = params.category.unwrap_or_default();
+    if !category.is_empty() && !engine.settings().categories.contains(&category) {
+        return fail(StatusCode::UNPROCESSABLE_ENTITY, "No such category");
+    }
+    let Some(content) = request.content().filter(|content| !content.is_empty()) else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "Send the NZB file as the body of the request",
+        );
+    };
+    let new = jobs::New {
+        user_id: user.id,
+        name: params
+            .name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("download"),
+        category: &category,
+        priority: 0,
+        paused: false,
+        source: "web",
+        params: json!([]),
+    };
+    match jobs::add(engine.settings(), new, content).await {
+        Ok(job) => Ok((StatusCode::CREATED, Json(view(&job, &engine.live()))).into_response()),
+        Err(problem) => fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("This NZB can't be used: {problem}"),
+        ),
+    }
+}
+
+pub async fn show(engine: Inject<Engine>, Params(id): Params<i64>, request: Request) -> Reply {
+    let user = user(&request).await?;
+    let job = own(&user, id).await?;
+    let mut shown = view(&job, &engine.live());
+    shown["files"] = files(&job).into();
+    Ok(Json(shown))
+}
+
+pub async fn act(
+    engine: Inject<Engine>,
+    Params((id, action)): Params<(i64, String)>,
+    request: Request,
+) -> Reply {
+    let user = user(&request).await?;
+    let job = own(&user, id).await?;
+    let waiting = [QUEUED, DOWNLOADING].contains(&job.status.as_str());
+    match action.as_str() {
+        "pause" if waiting => {
+            jobs::set_status(id, PAUSED).await?;
+            engine.interrupt(id);
+        }
+        "resume" if job.status == PAUSED => jobs::set_status(id, QUEUED).await?,
+        "retry" if job.finished() => jobs::requeue(engine.settings(), &job).await?,
+        "pause" | "resume" | "retry" => {
+            return fail(StatusCode::CONFLICT, "Not possible right now");
+        }
+        _ => return fail(StatusCode::NOT_FOUND, "No such action"),
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete(engine: Inject<Engine>, Params(id): Params<i64>, request: Request) -> Reply {
+    let user = user(&request).await?;
+    let job = own(&user, id).await?;
+    jobs::delete(engine.settings(), &job).await?;
+    engine.interrupt(id);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Stop or start all downloading (admins).
+pub async fn pause_all(
+    engine: Inject<Engine>,
+    Params(action): Params<String>,
+    request: Request,
+) -> Reply {
+    if !user(&request).await?.is_admin {
+        return fail(StatusCode::FORBIDDEN, "Admin only");
+    }
+    match action.as_str() {
+        "pause" => engine.set_paused(true),
+        "resume" => engine.set_paused(false),
+        _ => return fail(StatusCode::NOT_FOUND, "No such action"),
+    }
+    Ok(Json(json!({ "paused": engine.paused() })))
+}
+
+/// What a download link shows: the state of the download and, once it is done, its files.
+pub async fn share(engine: Inject<Engine>, Params(token): Params<String>) -> Reply {
+    let Some(job) = jobs::by_token(&token).await? else {
+        return fail(StatusCode::NOT_FOUND, "This link does not exist (any more)");
+    };
+    let mut shown = view(&job, &engine.live());
+    shown["files"] = files(&job).into();
+    for private in ["id", "source", "category"] {
+        shown.as_object_mut().map(|fields| fields.remove(private));
+    }
+    Ok(Json(shown))
+}

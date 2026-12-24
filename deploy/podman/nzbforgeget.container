@@ -1,0 +1,33 @@
+# nzbforgeget: NZBGet API (/jsonrpc) + web page on port 6789 + the downloader, in one process
+[Unit]
+Description=nzbforgeget (NZBGet API + UI + downloader)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=nzbforgeget
+Image=ghcr.io/jwklijnsma/nzbforgeget:latest
+AutoUpdate=registry
+Network=nzbforgeget.network
+Volume=nzbforgeget-data.volume:/data:Z
+# For Sonarr and Radarr: put the finished downloads in a folder they can read as well, under the
+# same path in both, and set DEST_DIR=/downloads in the env file:
+# Volume=/srv/downloads:/downloads:z
+EnvironmentFile=%h/.config/nzbforgeget/nzbforgeget.env
+PublishPort=6789:6789
+HealthCmd=nzbforgeget health
+HealthInterval=60s
+HealthRetries=10
+HealthStartPeriod=60s
+HealthOnFailure=kill
+NoNewPrivileges=true
+# Nothing here needs a Linux capability: a non-root process on port 6789, files only under /data
+DropCapability=ALL
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

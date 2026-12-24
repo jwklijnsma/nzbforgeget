@@ -1,0 +1,29 @@
+[package]
+name = "nzbforgeget"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Keep `app` as the library name: Laravel Rust expects it.
+[lib]
+name = "app"
+
+[dependencies]
+aws-lc-rs = "1"
+base64 = "0.23"
+crc32fast = "1"
+futures-util = "0.3"
+getrandom = "0.4"
+laravel-rust = { version = "0.5", features = ["database-sqlite"] }
+roxmltree = "0.21"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+tracing = "0.1"
+webpki-roots = "1"
+
+[profile.release]
+strip = true

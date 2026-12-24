@@ -1,0 +1,12 @@
+.git
+.github
+**/node_modules
+*.db
+.env
+data
+public/build
+public/hot
+target
+docs
+deploy
+tests

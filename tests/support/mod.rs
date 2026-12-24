@@ -1,0 +1,161 @@
+//! What the tests share: an application with its own folder and database, users, NZB files and a
+//! small news server.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use app::jobs::key_hash;
+use app::schema;
+use app::usenet::yenc;
+use base64::Engine as _;
+use laravel::Application;
+use laravel::db::{self, values};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+/// A new empty folder for one test.
+pub fn temp_dir() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!(
+        "nzbforgeget-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+pub fn application() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("DB_CONNECTION", "sqlite".to_string()),
+            ("DATABASE_URL", "sqlite::memory:".to_string()),
+            ("DATA_DIR", temp_dir().to_string_lossy().into_owned()),
+        ])
+        .with_config(|config, _| {
+            // One connection that stays open, or every query would get its own empty database.
+            let mut memory = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            memory.max_connections = 1;
+            memory.idle_timeout = None;
+            memory.max_lifetime = None;
+            config.database.default = "memory".into();
+            config.database.add_connection("memory", memory);
+        })
+        .create()
+}
+
+/// The tables, an admin and two users. A user's API key is `<name>-key`.
+pub async fn seed() -> laravel::Result<()> {
+    schema::create().await?;
+    for (name, admin) in [("admin", true), ("jan", false), ("sonarr", false)] {
+        db::table("users")
+            .insert(values! { username: name, key_hash: key_hash(&format!("{name}-key")), is_admin: admin })
+            .await?;
+    }
+    Ok(())
+}
+
+pub fn basic(name: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{name}:{name}-key"));
+    format!("Basic {encoded}")
+}
+
+/// Bytes that hold every value, so every yEnc escape is exercised.
+pub fn content(length: usize) -> Vec<u8> {
+    (0..length).map(|i| (i * 31 + i / 251 + 7) as u8).collect()
+}
+
+/// One file of a post: its name, its content and the size of its articles.
+pub struct Posted<'a> {
+    pub name: &'a str,
+    pub data: &'a [u8],
+    pub article: usize,
+}
+
+/// The NZB of a post and the articles a news server has for it, by message id.
+pub fn post(files: &[Posted<'_>]) -> (String, HashMap<String, Vec<u8>>) {
+    let mut articles = HashMap::new();
+    let mut nzb = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE nzb PUBLIC \"-//newzBin//DTD NZB 1.1//EN\" \
+         \"http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd\">\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n",
+    );
+    for file in files {
+        let pieces: Vec<&[u8]> = file.data.chunks(file.article).collect();
+        nzb.push_str(&format!(
+            "<file poster=\"p\" date=\"1700000000\" subject=\"[1/1] &quot;{}&quot; yEnc (1/{})\">\
+             <groups><group>alt.binaries.test</group></groups><segments>\n",
+            file.name,
+            pieces.len()
+        ));
+        let mut offset = 0;
+        for (index, piece) in pieces.iter().enumerate() {
+            let msgid = format!("{}.{}@test", file.name, index + 1);
+            let body = yenc::encode(
+                file.name,
+                index as u32 + 1,
+                offset,
+                file.data.len() as u64,
+                piece,
+            );
+            nzb.push_str(&format!(
+                "<segment bytes=\"{}\" number=\"{}\">{msgid}</segment>\n",
+                body.len(),
+                index + 1
+            ));
+            articles.insert(msgid, body);
+            offset += piece.len() as u64;
+        }
+        nzb.push_str("</segments></file>\n");
+    }
+    nzb.push_str("</nzb>\n");
+    (nzb, articles)
+}
+
+/// A news server on a free local port that has `articles`. Gives the port.
+pub async fn news_server(articles: HashMap<String, Vec<u8>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let articles = Arc::new(articles);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let articles = articles.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = socket.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let _ = write.write_all(b"200 test server ready\r\n").await;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let reply: Vec<u8> = if line.starts_with("AUTHINFO USER") {
+                        b"381 password please\r\n".to_vec()
+                    } else if line.starts_with("AUTHINFO PASS") {
+                        b"281 welcome\r\n".to_vec()
+                    } else if let Some(id) = line
+                        .strip_prefix("BODY <")
+                        .and_then(|rest| rest.strip_suffix('>'))
+                    {
+                        match articles.get(id) {
+                            Some(body) => {
+                                [b"222 0 body\r\n".as_slice(), body.as_slice(), b".\r\n"].concat()
+                            }
+                            None => b"430 no such article\r\n".to_vec(),
+                        }
+                    } else if line == "QUIT" {
+                        let _ = write.write_all(b"205 bye\r\n").await;
+                        break;
+                    } else {
+                        b"500 what\r\n".to_vec()
+                    };
+                    if write.write_all(&reply).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
