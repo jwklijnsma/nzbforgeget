@@ -31,7 +31,18 @@ You see the downloads you added, on the web page or through the NZBGet API with 
 Downloads added on the web page are removed after [`LINK_DAYS`](configuration.md#web-page) days (7 unless you
 change it). Downloads added by Sonarr or Radarr are not: those programs tidy up themselves.
 
-## Admins
+## The Admin page
 
-An admin can tick **Everybody's** to see and manage all downloads, and **Pause all** / **Resume all** to stop
-and start the downloader.
+Admins have a second page, **Admin**, next to **Downloads**:
+
+![The Admin page: downloader, live numbers, users and all downloads](img/admin.png)
+
+- **Downloader**: what is being fetched right now, for whom, with its progress, and what is being repaired
+  or unpacked. **Pause all** / **Resume all** stops and starts the downloader.
+- **Right now**: speed, connections in use, the news server, free disk space and how long the server has run.
+- **Users**: every user with their number of downloads. Click a name to see only that user's downloads.
+- **All downloads**: everybody's downloads with their owner and live progress; **Active**, **Done**,
+  **Failed** and **All** choose which. Click one to see its link and files, as on your own page, and use
+  **Pause**, **Retry** and **Remove** on it.
+
+The page refreshes itself every two seconds. Users who are not an admin don't get the page.

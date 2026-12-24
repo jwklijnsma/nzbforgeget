@@ -33,6 +33,7 @@ pub fn routes(route: &mut Router) {
     route.get("/web/jobs/{id}", web::show);
     route.post("/web/jobs/{id}/{action}", web::act);
     route.delete("/web/jobs/{id}", web::delete);
+    route.get("/web/admin", web::admin);
     route.post("/web/downloading/{action}", web::pause_all);
 
     // Download links.

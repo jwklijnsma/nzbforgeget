@@ -122,6 +122,46 @@ async fn an_upload_becomes_a_personal_download(app: Application) -> laravel::Res
     app.get(format!("{link}/file/0")).await.assert_status(404);
     app.get(format!("{link}/all.tar")).await.assert_status(404);
 
+    // The admin page shows everybody's downloads with their owner, and the users.
+    app.get("/web/admin")
+        .header("x-api-key", "jan-key")
+        .await
+        .assert_status(403);
+    let admin: Value = app
+        .get("/web/admin")
+        .header("x-api-key", "admin-key")
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(
+        (
+            admin["jobs"][0]["owner"].as_str(),
+            admin["jobs"][0]["name"].as_str()
+        ),
+        (Some("jan"), Some("Holiday"))
+    );
+    assert_eq!(
+        (
+            admin["status"]["waiting"].as_u64(),
+            admin["status"]["done"].as_u64()
+        ),
+        (Some(1), Some(0))
+    );
+    let jan = admin["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["username"] == "jan")
+        .unwrap();
+    assert_eq!(
+        (
+            jan["downloads"].as_u64(),
+            jan["active"].as_u64(),
+            jan["is_admin"].as_bool()
+        ),
+        (Some(1), Some(1), Some(false))
+    );
+
     app.post("/web/downloading/pause")
         .header("x-api-key", "jan-key")
         .await
