@@ -15,6 +15,15 @@ use support::{seed, temp_dir};
 const IDP: &str = "https://idp.test/app";
 
 fn application() -> Application {
+    configured(false)
+}
+
+/// The same, with local login switched on.
+fn with_local_login() -> Application {
+    configured(true)
+}
+
+fn configured(local: bool) -> Application {
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -29,6 +38,10 @@ fn application() -> Application {
             ("NZBFORGEGET_OIDC_CLIENT_SECRET", "secret".to_string()),
             ("NZBFORGEGET_PUBLIC_URL", "https://get.test".to_string()),
             ("NZBFORGEGET_OIDC_ADMIN_GROUPS", "admins".to_string()),
+            (
+                "NZBFORGEGET_LOCAL_LOGIN",
+                if local { "1" } else { "" }.to_string(),
+            ),
         ])
         .with_config(|config, _| {
             let mut memory = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
@@ -127,7 +140,8 @@ async fn a_signed_in_browser_uses_the_page_and_a_key_does_not(
     app: Application,
 ) -> laravel::Result<()> {
     seed().await?;
-    app.get("/web/sso").await.assert_ok().assert_see("true");
+    let info: Value = app.get("/web/sso").await.assert_ok().json();
+    assert_eq!(info, json!({ "enabled": true, "local": false }));
 
     // With single sign-on on, an API key is no way into the web page...
     app.get("/web/me")
@@ -197,5 +211,31 @@ async fn a_login_never_becomes_a_user_with_an_api_key(app: Application) -> larav
             .await
             .assert_status(status);
     }
+    Ok(())
+}
+
+#[laravel::test(app = with_local_login)]
+async fn local_login_lets_a_key_in_next_to_single_sign_on(app: Application) -> laravel::Result<()> {
+    seed().await?;
+    let info: Value = app.get("/web/sso").await.assert_ok().json();
+    assert_eq!(info, json!({ "enabled": true, "local": true }));
+    let me: Value = app
+        .get("/web/me")
+        .header("x-api-key", "jan-key")
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(me["username"], json!("jan"));
+    app.get("/web/me")
+        .header("x-api-key", "wrong")
+        .await
+        .assert_status(401);
+    // Single sign-on still works beside it.
+    let (_, session) = sign_in(&app, "sam", &[]).await;
+    app.get("/web/me")
+        .header("cookie", session.unwrap())
+        .header("x-requested-with", "nzbforgeget")
+        .await
+        .assert_ok();
     Ok(())
 }

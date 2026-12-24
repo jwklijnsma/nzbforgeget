@@ -46,6 +46,9 @@ pub struct Sso {
     pub admin_groups: Option<String>,
     #[env("NZBFORGEGET_OIDC_SESSION_HOURS")]
     pub session_hours: Option<String>,
+    /// With single sign-on on: also let people sign in to the web page with an API key.
+    #[env("NZBFORGEGET_LOCAL_LOGIN")]
+    pub local_login: Option<String>,
 }
 
 fn set(value: &Option<String>) -> Option<&str> {
@@ -71,6 +74,14 @@ struct Provider<'a> {
 impl Sso {
     pub fn enabled(&self) -> bool {
         set(&self.issuer).is_some()
+    }
+
+    /// Whether the web page takes API keys: always without single sign-on, with it only on request.
+    pub fn local_login(&self) -> bool {
+        !self.enabled()
+            || set(&self.local_login).is_some_and(|v| {
+                matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            })
     }
 
     fn provider(&self) -> Result<Provider<'_>, String> {
@@ -198,7 +209,7 @@ async fn discovery(issuer: &str) -> Result<Value, String> {
 }
 
 pub async fn info(sso: Section<Sso>) -> Json<Value> {
-    Json(json!({ "enabled": sso.enabled() }))
+    Json(json!({ "enabled": sso.enabled(), "local": sso.local_login() }))
 }
 
 #[laravel::query]
