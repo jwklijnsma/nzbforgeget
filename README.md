@@ -64,6 +64,7 @@ authentik, Keycloak or another OpenID Connect provider: [docs/sso.md](docs/sso.m
 | `CATEGORIES` | `Movies,Series,Music,Software` | The categories on offer. |
 | `PAR2`, `UNPACK` | `1`, `1` | Repair and unpack after the download. |
 | `LINK_DAYS` | `7` | Downloads added on the web page are removed after this many days (`0` keeps them). |
+| `GUEST_USERS` | | Users whose downloads are removed `GUEST_HOURS` (24) hours after they were added, finished or not. |
 | `ADMIN_KEY` | random | API key of the first admin; a generated one is printed once. |
 
 ## Development

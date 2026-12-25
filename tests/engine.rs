@@ -8,6 +8,7 @@ use app::engine::Engine;
 use app::jobs::{self, Job, New};
 use app::settings::Settings;
 use laravel::Application;
+use laravel::db::{self, col, values};
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use support::{Posted, application, basic, content, news_server, post, seed};
@@ -295,5 +296,55 @@ async fn a_news_server_that_is_down_leaves_the_download_waiting(
     let waiting = job(added.id).await;
     assert_eq!(waiting.status, "downloading");
     assert!(waiting.message.unwrap().starts_with("News server:"));
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn a_guest_download_is_removed_a_day_after_it_was_added(
+    app: Application,
+) -> laravel::Result<()> {
+    let _ = &app;
+    seed().await?;
+    // "jan" (user 2) is the guest here; "sonarr" (user 3) is not.
+    let engine = engine(1, &[("GUEST_USERS", "nobody, jan")]).await;
+    engine.settings().create_dirs()?;
+    assert_eq!(engine.settings().guest_hours_of("jan"), Some(24));
+    assert_eq!(engine.settings().guest_hours_of("sonarr"), None);
+    let data = content(3000);
+    let (nzb, _) = post(&[Posted {
+        name: "a.bin",
+        data: &data,
+        article: 2000,
+    }]);
+    let fresh = add(&engine, "Fresh", "", &nzb).await;
+    let stale = add(&engine, "Stale", "", &nzb).await;
+    let other = add(&engine, "Other", "", &nzb).await;
+    let long_ago = jobs::now() - 25 * 3600;
+    // Still waiting in the queue: it goes all the same.
+    db::table("jobs")
+        .filter(col("id").eq(stale.id))
+        .update(values! { added_at: long_ago })
+        .await?;
+    db::table("jobs")
+        .filter(col("id").eq(other.id))
+        .update(values! { added_at: long_ago, user_id: 3 })
+        .await?;
+    let nzb_file = engine.settings().nzb_path(stale.id);
+    assert!(nzb_file.is_file());
+
+    engine.expire().await?;
+    assert!(jobs::find(stale.id).await?.is_none());
+    assert!(!nzb_file.exists());
+    assert!(jobs::find(fresh.id).await?.is_some());
+    assert!(jobs::find(other.id).await?.is_some());
+
+    // GUEST_HOURS=0 switches it off.
+    let off = self::engine(1, &[("GUEST_USERS", "jan"), ("GUEST_HOURS", "0")]).await;
+    db::table("jobs")
+        .filter(col("id").eq(fresh.id))
+        .update(values! { added_at: long_ago })
+        .await?;
+    off.expire().await?;
+    assert!(jobs::find(fresh.id).await?.is_some());
     Ok(())
 }

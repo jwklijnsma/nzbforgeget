@@ -40,6 +40,10 @@ pub struct Settings {
     pub unpack: bool,
     /// Downloads added on the web page are removed after this many days; 0 keeps them.
     pub link_days: u64,
+    /// Users whose downloads are removed GUEST_HOURS after they were added, finished or not.
+    pub guest_users: Vec<String>,
+    /// 0 keeps the downloads of the guest users like everybody else's.
+    pub guest_hours: u64,
     /// `append` may be given the address of an NZB instead of the file (Prowlarr does that).
     pub fetch_urls: bool,
     /// Largest NZB file, in bytes.
@@ -94,9 +98,23 @@ impl Settings {
             par2: flag("PAR2", true),
             unpack: flag("UNPACK", true),
             link_days: number("LINK_DAYS", 7),
+            guest_users: get("GUEST_USERS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect(),
+            guest_hours: number("GUEST_HOURS", 24),
             fetch_urls: flag("FETCH_URLS", true),
             max_nzb: (number("MAX_NZB_MB", 64).clamp(1, 1024) as usize) << 20,
         }
+    }
+
+    /// The hours after which this user's downloads are removed, when it is a guest user.
+    pub fn guest_hours_of(&self, username: &str) -> Option<u64> {
+        let guest = self.guest_users.iter().any(|name| name == username);
+        (guest && self.guest_hours > 0).then_some(self.guest_hours)
     }
 
     pub fn inter_dir(&self) -> PathBuf {
