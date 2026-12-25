@@ -10,6 +10,7 @@ use app::settings::Settings;
 use laravel::Application;
 use laravel::db::{self, col, values};
 use laravel::testing::prelude::*;
+use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use support::{Posted, application, basic, content, news_server, post, seed};
 
@@ -172,6 +173,81 @@ async fn a_download_is_fetched_and_served_by_its_link(app: Application) -> larav
     app.get(format!("/web/share/{}", done.token))
         .await
         .assert_status(404);
+    Ok(())
+}
+
+/// One par2 packet, as far as the downloader reads it: the checksum of the packet is left empty.
+fn par2_packet(kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
+    let mut packet = b"PAR2\0PKT".to_vec();
+    packet.extend((64 + body.len() as u64).to_le_bytes());
+    packet.extend([0; 16]);
+    packet.extend([7; 16]);
+    packet.extend(kind);
+    packet.extend(body);
+    packet
+}
+
+/// The par2 packet that describes a file: its checksums, its length and its real name.
+fn par2_description(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut body = vec![1; 16];
+    body.extend(Md5::digest(data));
+    body.extend(Md5::digest(&data[..data.len().min(16 * 1024)]));
+    body.extend((data.len() as u64).to_le_bytes());
+    body.extend(name.as_bytes());
+    body.resize(body.len().next_multiple_of(4), 0);
+    par2_packet(b"PAR 2.0\0FileDesc", &body)
+}
+
+#[laravel::test(app = application)]
+async fn files_posted_under_scrambled_names_get_their_real_names(
+    _app: Application,
+) -> laravel::Result<()> {
+    seed().await?;
+    let movie = content(300_000);
+    // Not in the par2 set, but the first bytes say it is a Matroska file.
+    let mut extra = vec![0x1A, 0x45, 0xDF, 0xA3];
+    extra.extend(content(40_000));
+    let index = par2_description("Some/My.Movie.2024.1080p.mkv", &movie);
+    let mut volume = index.clone();
+    volume.extend(par2_packet(b"PAR 2.0\0RecvSlic", &content(4000)));
+    volume.extend(par2_packet(b"PAR 2.0\0RecvSlic", &content(4000)));
+    let (nzb, articles) = post(&[
+        Posted {
+            name: "k3j2h1g0f9d8s7a6",
+            data: &movie,
+            article: 70_000,
+        },
+        Posted {
+            name: "m5n6b7v8c9x0",
+            data: &extra,
+            article: 70_000,
+        },
+        Posted {
+            name: "q9w8e7r6t5y4",
+            data: &index,
+            article: 70_000,
+        },
+        Posted {
+            name: "z1x2c3v4b5n6",
+            data: &volume,
+            article: 70_000,
+        },
+    ]);
+    let engine = engine(news_server(articles).await, &[]).await;
+    let added = add(&engine, "My.Movie.2024.1080p.WEB-DL", "Movies", &nzb).await;
+    engine.tick().await?;
+    engine.post_tick().await?;
+    let done = job(added.id).await;
+    assert_eq!(done.status, "done", "{:?}", done.message);
+    // Every name is right again, so there is nothing left for a par2 run to do.
+    assert_eq!(done.par_status, "NONE");
+    let dest = std::path::PathBuf::from(done.dest_dir.unwrap());
+    let mut names: Vec<String> = std::fs::read_dir(&dest)?
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["My.Movie.2024.1080p.mkv", "m5n6b7v8c9x0.mkv"]);
+    assert_eq!(std::fs::read(dest.join("My.Movie.2024.1080p.mkv"))?, movie);
     Ok(())
 }
 

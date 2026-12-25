@@ -37,12 +37,15 @@ unfinished files are fetched again.
 Repair, unpack and move run next to the downloader, so the next download starts while the previous one is
 unpacked.
 
-1. **Repair** (`par2`), only when something was missing or damaged, or when files have no usable names
-   (par2 knows the real ones).
-2. **Unpack**: RAR sets, 7z and zip with `unrar`, 7-Zip or `unar`; split files (`.001`, `.002`…) are joined.
+1. **Real names**: a post can carry scrambled file names without an extension. The par2 files (found by
+   their content, whatever they are called) list every file with its real name and the MD5 of its first
+   16 kB, so each file gets its name back without a par2 run. A file no par2 file knows gets its extension
+   from its first bytes (`mkv`, `mp4`, `avi`, `ts`, `rar`, `7z`, `zip`).
+2. **Repair** (`par2`), only when something was missing or damaged, or when a file still has no usable name.
+3. **Unpack**: RAR sets, 7z and zip with `unrar`, 7-Zip or `unar`; split files (`.001`, `.002`…) are joined.
    A password in the NZB (`<meta type="password">`) is used. The archives are removed when unpacking worked.
-3. **Tidy**: `.par2` and `.sfv` files go.
-4. **Move** to `DEST_DIR/<category>/<name>`.
+4. **Tidy**: `.par2` and `.sfv` files go.
+5. **Move** to `DEST_DIR/<category>/<name>`.
 
 A download whose repair or unpack fails is reported as failed and its files are removed.
 

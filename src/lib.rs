@@ -3,6 +3,7 @@ pub mod console;
 pub mod engine;
 pub mod http;
 pub mod jobs;
+pub mod names;
 pub mod postprocess;
 pub mod routes;
 pub mod schema;

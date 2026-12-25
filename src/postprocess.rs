@@ -1,4 +1,5 @@
-//! After the download: repair with par2 when needed, unpack, tidy up and move to its final place.
+//! After the download: restore scrambled names, repair with par2 when needed, unpack, tidy up and
+//! move to its final place.
 //! par2 and the unpackers are separate programs; what is not installed is skipped.
 
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use tokio::process::Command;
 
 use crate::engine::destination;
 use crate::jobs::Job;
+use crate::names;
 use crate::settings::{Settings, free_path};
 use crate::usenet::nzb;
 
@@ -65,7 +67,7 @@ async fn run_in(dir: &Path, program: &Path, args: &[String]) -> Result<String, S
 }
 
 /// The names of the files in a folder (not its sub-folders or hidden files), sorted.
-fn files_in(dir: &Path) -> Vec<String> {
+pub(crate) fn files_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -78,7 +80,7 @@ fn files_in(dir: &Path) -> Vec<String> {
     names
 }
 
-fn extension(name: &str) -> Option<String> {
+pub(crate) fn extension(name: &str) -> Option<String> {
     let (_, extension) = name.rsplit_once('.')?;
     let fits =
         (2..=4).contains(&extension.len()) && extension.chars().all(|c| c.is_ascii_alphanumeric());
@@ -359,13 +361,21 @@ pub async fn run(settings: &Settings, job: &Job, stage: &impl Fn(&'static str)) 
         dest: None,
         message: None,
     };
-    let names = files_in(&dir);
+    let mut names = files_in(&dir);
     if names.is_empty() {
         outcome.par = "FAILURE";
         outcome.message = Some("Nothing could be downloaded".into());
+    } else {
+        // Scrambled names (the par2 files too) are put right first, by what is in the files.
+        let folder = dir.clone();
+        let renamed = tokio::task::spawn_blocking(move || names::restore(&folder)).await;
+        if let Ok(renamed @ 1..) = renamed {
+            tracing::info!("{}: {renamed} files got their real name", job.name);
+            names = files_in(&dir);
+        }
     }
 
-    // A file without an extension has a scrambled name; par2 knows the real one.
+    // A file that still has no extension has a scrambled name; a par2 repair may know the real one.
     let scrambled = names.iter().any(|name| extension(name).is_none());
     if outcome.message.is_none() && settings.par2 && (job.damaged || scrambled) {
         stage(if job.damaged {
