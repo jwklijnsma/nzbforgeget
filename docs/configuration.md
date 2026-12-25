@@ -55,4 +55,6 @@ restart nzbforgeget.
 | Option | Default | What it does |
 |---|---|---|
 | `LINK_DAYS` | `7` | Downloads added on the web page are removed, with their files, this many days after they finished. `0` keeps them. Downloads added through the NZBGet API are never removed this way. |
+| `GUEST_USERS` | *(none)* | User names, separated by commas, whose downloads are removed with their files `GUEST_HOURS` after they were **added**: finished, failed, paused or still waiting, and however they were added. For a shared guest account. |
+| `GUEST_HOURS` | `24` | See `GUEST_USERS`. `0` treats the guest users like everybody else. Checked once an hour, so a download can stay up to an hour longer. |
 | `MAX_NZB_MB` | `64` | Largest NZB file that can be added, in MB. |

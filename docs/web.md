@@ -33,6 +33,10 @@ You see the downloads you added, on the web page or through the NZBGet API with 
 Downloads added on the web page are removed after [`LINK_DAYS`](configuration.md#web-page) days (7 unless you
 change it). Downloads added by Sonarr or Radarr are not: those programs tidy up themselves.
 
+A shared guest account can be tidied up sooner: the downloads of the users in
+[`GUEST_USERS`](configuration.md#web-page) are removed 24 hours after they were added, whether they finished
+or not, so a download that got stuck does not stay behind either.
+
 ## The Admin page
 
 Admins have a second page, **Admin**, next to **Downloads**:

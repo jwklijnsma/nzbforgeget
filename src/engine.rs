@@ -612,8 +612,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Removes the downloads added on the web page that are older than LINK_DAYS, with their files.
+    /// Removes the downloads added on the web page that are older than LINK_DAYS, and those of the
+    /// guest users that are older than GUEST_HOURS, with their files.
     pub async fn expire(&self) -> laravel::Result<()> {
+        self.expire_guests().await?;
         // History that a client hid (it imported the files) is forgotten after a while.
         let before = jobs::now() - crate::http::rpc::KEEP_HISTORY_DAYS * 86400;
         let hidden: Vec<Job> = db::table("jobs")
@@ -638,6 +640,41 @@ impl Engine {
         for job in old {
             tracing::info!("{}: removed after {days} days", job.name);
             jobs::delete(&self.0.settings, &job).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Engine {
+    /// A guest's download goes GUEST_HOURS after it was added, however it was added and whether
+    /// it finished or not: nothing of a guest stays behind, a download that got stuck included.
+    async fn expire_guests(&self) -> laravel::Result<()> {
+        let settings = &self.0.settings;
+        for name in &settings.guest_users {
+            let Some(hours) = settings.guest_hours_of(name) else {
+                continue;
+            };
+            let guest: Option<jobs::User> = db::table("users")
+                .filter(col("username").eq(name.clone()))
+                .first()
+                .await?;
+            let Some(guest) = guest else {
+                continue;
+            };
+            let before = jobs::now() - (hours as i64) * 3600;
+            let stale: Vec<Job> = db::table("jobs")
+                .filter(col("user_id").eq(guest.id))
+                .filter(col("added_at").lt(before))
+                .get()
+                .await?;
+            for job in stale {
+                tracing::info!(
+                    "{}: removed, {name} added it over {hours} hours ago",
+                    job.name
+                );
+                jobs::delete(settings, &job).await?;
+                self.interrupt(job.id);
+            }
         }
         Ok(())
     }

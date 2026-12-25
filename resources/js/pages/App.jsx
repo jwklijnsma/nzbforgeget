@@ -207,7 +207,9 @@ function Upload({ api, me, onAdded }) {
       ))}
       <p className="count">
         The link shows the progress and, when the download is done, the files. It works without signing in, so share it only with people who may have the files.
-        {me.link_days > 0 && ` Downloads added here are removed after ${me.link_days} days.`}
+        {me.guest_hours
+          ? ` Your downloads are removed ${me.guest_hours} hours after you added them.`
+          : me.link_days > 0 && ` Downloads added here are removed after ${me.link_days} days.`}
       </p>
     </section>
   );

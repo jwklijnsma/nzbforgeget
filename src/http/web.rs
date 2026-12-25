@@ -115,6 +115,7 @@ pub async fn me(engine: Inject<Engine>, request: Request) -> Reply {
     Ok(Json(json!({
         "username": user.username, "is_admin": user.is_admin, "categories": settings.categories,
         "link_days": settings.link_days, "server": settings.server.is_some(),
+        "guest_hours": settings.guest_hours_of(&user.username),
     })))
 }
 
