@@ -8,7 +8,7 @@ use laravel::prelude::*;
 
 use crate::engine::Engine;
 use crate::http::headers::security_headers;
-use crate::settings::Settings;
+use crate::settings::{Settings, setting};
 
 pub fn configure() -> ApplicationBuilder {
     // The settings are read where the configuration is, and handed to the downloader.
@@ -20,8 +20,16 @@ pub fn configure() -> ApplicationBuilder {
             routing.routes(crate::routes::routes);
         })
         .with_config(move |config, env| {
+            let get = |name: &str| env.get::<String>(name);
             database(config);
-            let _ = read.set(Settings::read(&|name| env.get::<String>(name)));
+            // Set by Laravel already when it is in the environment; this adds the low-memory value.
+            if let Some(most) = setting(&get, "DB_MAX_CONNECTIONS").and_then(|n| n.parse().ok()) {
+                let name = config.database.default.clone();
+                if let Some(connection) = config.database.connections.get_mut(&name) {
+                    connection.max_connections = most;
+                }
+            }
+            let _ = read.set(Settings::read(&get));
         })
         .with_services(move |app| {
             let settings = settings.get().cloned().unwrap_or_else(Settings::from_env);

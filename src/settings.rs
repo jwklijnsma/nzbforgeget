@@ -1,6 +1,7 @@
 //! Settings from the environment, read once when the server starts.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub fn env(name: &str) -> Option<String> {
@@ -11,6 +12,56 @@ pub fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     env(name)
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(default)
+}
+
+/// LOW_MEMORY: smaller steps, for a small computer. What is set wins.
+const LOW_MEMORY: [(&str, &str); 3] = [
+    ("NNTP_CONNECTIONS", "4"),
+    ("PAR2_MEMORY_MB", "32"),
+    ("DB_MAX_CONNECTIONS", "3"),
+];
+
+/// With this much memory or less, LOW_MEMORY is on unless it is set to 0.
+const SMALL: u64 = 1 << 30;
+
+/// A setting, or what it is in low-memory mode when it is not set.
+pub fn setting(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    let get = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+    get(name).or_else(|| {
+        let (_, value) = LOW_MEMORY.iter().find(|(key, _)| *key == name)?;
+        low_memory(get("LOW_MEMORY").as_deref()).then(|| value.to_string())
+    })
+}
+
+/// LOW_MEMORY=1/0 forces the low-memory mode on or off; without it, the memory there is decides.
+pub fn low_memory(mode: Option<&str>) -> bool {
+    static SMALL_COMPUTER: LazyLock<bool> = LazyLock::new(|| {
+        let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+        // Control groups version 2, or 1 on an older system.
+        let mut cgroup = read("/sys/fs/cgroup/memory.max");
+        if cgroup.is_empty() {
+            cgroup = read("/sys/fs/cgroup/memory/memory.limit_in_bytes");
+        }
+        memory_limit(&read("/proc/meminfo"), &cgroup).is_some_and(|bytes| bytes <= SMALL)
+    });
+    match mode.map(|mode| mode.trim().to_lowercase()) {
+        Some(mode) if mode != "auto" && !mode.is_empty() => {
+            ["1", "true", "yes", "on"].contains(&mode.as_str())
+        }
+        _ => *SMALL_COMPUTER,
+    }
+}
+
+/// The memory nzbforgeget may use, in bytes: the computer's, or less when its container has a limit.
+pub fn memory_limit(meminfo: &str, cgroup: &str) -> Option<u64> {
+    let total = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kilobytes| kilobytes * 1024);
+    // "max" when there is no limit.
+    let limit = cgroup.trim().parse::<u64>().ok();
+    total.into_iter().chain(limit).min()
 }
 
 /// The news server the articles come from.
@@ -37,6 +88,8 @@ pub struct Settings {
     pub timeout: Duration,
     pub connect_timeout: Duration,
     pub par2: bool,
+    /// Memory par2 may use, in MB; 0 leaves that to par2 (half of what the computer has).
+    pub par2_memory: u64,
     pub unpack: bool,
     /// Downloads added on the web page are removed after this many days; 0 keeps them.
     pub link_days: u64,
@@ -58,7 +111,7 @@ impl Settings {
 
     /// From any source of settings; the tests have their own.
     pub fn read(get: &dyn Fn(&str) -> Option<String>) -> Self {
-        let get = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+        let get = |name: &str| setting(get, name);
         let number = |name: &str, default: u64| {
             get(name)
                 .and_then(|value| value.trim().parse().ok())
@@ -96,6 +149,7 @@ impl Settings {
             timeout: Duration::from_secs(number("NNTP_TIMEOUT", 60).max(1)),
             connect_timeout: Duration::from_secs(number("NNTP_CONNECT_TIMEOUT", 30).max(1)),
             par2: flag("PAR2", true),
+            par2_memory: number("PAR2_MEMORY_MB", 0).min(1 << 20),
             unpack: flag("UNPACK", true),
             link_days: number("LINK_DAYS", 7),
             guest_users: get("GUEST_USERS")

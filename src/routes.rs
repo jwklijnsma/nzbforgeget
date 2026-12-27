@@ -6,7 +6,7 @@ use crate::http::{rpc, share, web};
 use crate::settings::env_or;
 use crate::sso;
 
-/// The web page: one Inertia page, everything else happens in React. A download link opens it too.
+/// The web page: one Inertia page, everything else happens in Preact. A download link opens it too.
 pub fn pages(route: &mut Router) {
     route.get("/", async || inertia::render("App", ()));
     route.get("/d/{token}", async || inertia::render("App", ()));

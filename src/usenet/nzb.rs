@@ -1,6 +1,11 @@
 //! Reads an NZB file: the files of a post and the articles each one is made of.
 
-use roxmltree::{Document, ParsingOptions};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
 
 pub struct Segment {
     pub number: u32,
@@ -62,67 +67,143 @@ pub fn is_par2(name: &str) -> bool {
     name.to_lowercase().ends_with(".par2")
 }
 
+/// The article id of a segment, when it can go into an NNTP command as it is.
+fn article_id(text: &str) -> Option<String> {
+    let id = text.trim().trim_start_matches('<').trim_end_matches('>');
+    let fits = !id.is_empty()
+        && id.len() <= 250
+        && !id
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>".contains(c));
+    fits.then(|| id.to_string())
+}
+
+fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<String> {
+    let found = tag.try_get_attribute(name).ok()??;
+    Some(
+        found
+            .normalized_value(XmlVersion::Explicit1_0)
+            .ok()?
+            .into_owned(),
+    )
+}
+
+fn number<T: std::str::FromStr + Default>(tag: &BytesStart<'_>, name: &str) -> T {
+    attribute(tag, name)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default()
+}
+
 pub fn parse(xml: &str) -> Result<Nzb, String> {
-    let options = ParsingOptions {
-        allow_dtd: true,
-        ..ParsingOptions::default()
-    };
-    let document = Document::parse_with_options(xml, options).map_err(|error| error.to_string())?;
-    let root = document.root_element();
-    if root.tag_name().name() != "nzb" {
-        return Err("not an NZB file".into());
-    }
+    read(xml.as_bytes())
+}
+
+/// The NZB in a file, without having the text in memory.
+pub fn open(path: &Path) -> Result<Nzb, String> {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    read(BufReader::with_capacity(1 << 16, file))
+}
+
+/// Reads the elements one after another. The NZB of a large post has a hundred thousand articles:
+/// as a tree they would take ten times the memory of the list this gives.
+fn read(source: impl BufRead) -> Result<Nzb, String> {
+    let mut reader = Reader::from_reader(source);
+    let config = reader.config_mut();
+    config.expand_empty_elements = true;
+    let mut buffer = Vec::new();
     let mut nzb = Nzb {
         files: Vec::new(),
         password: None,
     };
-    for node in root.children().filter(|node| node.is_element()) {
-        match node.tag_name().name() {
-            "head" => {
-                nzb.password = node
-                    .children()
-                    .find(|meta| meta.attribute("type") == Some("password"))
-                    .and_then(|meta| meta.text())
-                    .map(|text| text.trim().to_string())
-                    .filter(|text| !text.is_empty());
+    // The names of the elements around the place that is being read, the root first.
+    let mut path: Vec<String> = Vec::new();
+    let mut root = false;
+    let mut file: Option<File> = None;
+    let mut segment: Option<Segment> = None;
+    let mut password = false;
+    let mut text = String::new();
+    loop {
+        buffer.clear();
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(tag) => {
+                let name = tag.local_name().as_ref().to_string();
+                match (path.len(), name.as_str()) {
+                    (0, "nzb") if !root => root = true,
+                    (0, _) => return Err("not an NZB file".into()),
+                    (1, "file") => {
+                        file = Some(File {
+                            subject: attribute(&tag, "subject").unwrap_or_default(),
+                            segments: Vec::new(),
+                        });
+                    }
+                    (2, "meta") if path[1] == "head" => {
+                        password = nzb.password.is_none()
+                            && attribute(&tag, "type").as_deref() == Some("password");
+                        text.clear();
+                    }
+                    (_, "segment") if file.is_some() => {
+                        segment = Some(Segment {
+                            number: number(&tag, "number"),
+                            bytes: number(&tag, "bytes"),
+                            msgid: String::new(),
+                        });
+                        text.clear();
+                    }
+                    _ => {}
+                }
+                path.push(name);
             }
-            "file" => {
-                let mut segments: Vec<Segment> = node
-                    .descendants()
-                    .filter(|segment| segment.tag_name().name() == "segment")
-                    .filter_map(|segment| {
-                        let msgid = segment.text()?.trim();
-                        let msgid = msgid.trim_start_matches('<').trim_end_matches('>');
-                        // The id goes into an NNTP command as it is.
-                        let fits = !msgid.is_empty()
-                            && msgid.len() <= 250
-                            && !msgid
-                                .chars()
-                                .any(|c| c.is_whitespace() || c.is_control() || "<>".contains(c));
-                        fits.then(|| Segment {
-                            number: segment
-                                .attribute("number")
-                                .and_then(|n| n.parse().ok())
-                                .unwrap_or(0),
-                            bytes: segment
-                                .attribute("bytes")
-                                .and_then(|n| n.parse().ok())
-                                .unwrap_or(0),
-                            msgid: msgid.to_string(),
-                        })
-                    })
-                    .collect();
-                segments.sort_by_key(|segment| segment.number);
-                segments.dedup_by_key(|segment| segment.number);
-                if !segments.is_empty() {
-                    nzb.files.push(File {
-                        subject: node.attribute("subject").unwrap_or_default().to_string(),
-                        segments,
-                    });
+            Event::End(_) => {
+                let name = path.pop().unwrap_or_default();
+                match name.as_str() {
+                    "segment" => {
+                        if let (Some(mut segment), Some(file)) = (segment.take(), file.as_mut())
+                            && let Some(msgid) = article_id(&text)
+                        {
+                            segment.msgid = msgid;
+                            file.segments.push(segment);
+                        }
+                    }
+                    "meta" if std::mem::take(&mut password) => {
+                        nzb.password = Some(text.trim().to_string()).filter(|p| !p.is_empty());
+                    }
+                    "file" if path.len() == 1 => {
+                        if let Some(mut file) = file.take() {
+                            file.segments.sort_by_key(|segment| segment.number);
+                            file.segments.dedup_by_key(|segment| segment.number);
+                            file.segments.shrink_to_fit();
+                            if !file.segments.is_empty() {
+                                nzb.files.push(file);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
+            Event::Text(part) if segment.is_some() || password => text.push_str(&part),
+            Event::CData(part) if segment.is_some() || password => text.push_str(&part),
+            // `&lt;`, `&#64;`: a character that is written another way.
+            Event::GeneralRef(part) if segment.is_some() || password => {
+                if let Ok(Some(character)) = part.resolve_char_ref() {
+                    text.push(character);
+                } else if let Some(known) = resolve_predefined_entity(&part) {
+                    text.push_str(known);
+                } else {
+                    return Err(format!("unknown entity {}", &*part));
+                }
+            }
+            Event::Eof => break,
             _ => {}
         }
+    }
+    if !root {
+        return Err("not an NZB file".into());
+    }
+    if !path.is_empty() {
+        return Err("the file is cut off".into());
     }
     if nzb.files.is_empty() {
         return Err("the NZB lists no articles".into());

@@ -143,7 +143,12 @@ fn join_split(dir: &Path, names: &[String]) -> std::io::Result<()> {
 }
 
 /// Repairs the download, which also gives files with scrambled names their real names.
-async fn repair(dir: &Path, names: &[String], damaged: bool) -> (&'static str, Option<String>) {
+async fn repair(
+    dir: &Path,
+    names: &[String],
+    damaged: bool,
+    memory: u64,
+) -> (&'static str, Option<String>) {
     let mut sets: Vec<&String> = names
         .iter()
         .filter(|name| nzb::is_par2(name) && !nzb::is_par2_volume(name))
@@ -167,7 +172,11 @@ async fn repair(dir: &Path, names: &[String], damaged: bool) -> (&'static str, O
     };
     for set in sets {
         // The other files are named too, so par2 finds the ones that carry a wrong name.
-        let mut args = vec!["r".to_string(), "-q".to_string(), format!("./{set}")];
+        let mut args = vec!["r".to_string(), "-q".to_string()];
+        if memory > 0 {
+            args.push(format!("-m{memory}"));
+        }
+        args.push(format!("./{set}"));
         args.extend(
             names
                 .iter()
@@ -383,7 +392,8 @@ pub async fn run(settings: &Settings, job: &Job, stage: &impl Fn(&'static str)) 
         } else {
             "Verifying"
         });
-        (outcome.par, outcome.message) = repair(&dir, &names, job.damaged).await;
+        (outcome.par, outcome.message) =
+            repair(&dir, &names, job.damaged, settings.par2_memory).await;
     } else if outcome.message.is_none() && job.damaged {
         outcome.par = "FAILURE";
         outcome.message = Some("Articles are missing or damaged and repair is switched off".into());
@@ -391,10 +401,11 @@ pub async fn run(settings: &Settings, job: &Job, stage: &impl Fn(&'static str)) 
 
     if outcome.par != "FAILURE" && settings.unpack {
         stage("Unpacking");
-        let password = tokio::fs::read_to_string(settings.nzb_path(job.id))
+        let path = settings.nzb_path(job.id);
+        let password = tokio::task::spawn_blocking(move || nzb::open(&path))
             .await
             .ok()
-            .and_then(|text| nzb::parse(&text).ok())
+            .and_then(Result::ok)
             .and_then(|nzb| nzb.password);
         let joined = {
             let (dir, names) = (dir.clone(), files_in(&dir));

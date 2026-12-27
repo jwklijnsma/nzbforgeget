@@ -8,7 +8,7 @@ use laravel::http::client;
 
 use crate::jobs::{key_hash, random_hex};
 use crate::schema;
-use crate::settings::{Settings, env};
+use crate::settings::{Settings, env, low_memory};
 
 /// Create the tables and folders when they are missing, and the first admin.
 #[command("db:init")]
@@ -16,6 +16,9 @@ pub async fn init(console: &mut Console) -> laravel::Result<u8> {
     schema::create().await?;
     Settings::from_env().create_dirs()?;
     console.success("The tables and folders are there.");
+    if low_memory(env("LOW_MEMORY").as_deref()) {
+        console.info("Low-memory mode is on (LOW_MEMORY=0 switches it off).");
+    }
     if db::table("users").count().await? == 0 {
         let chosen = env("ADMIN_KEY").map(|key| key.trim().to_string());
         if let Some(problem) = chosen.as_deref().and_then(admin_key_problem) {
