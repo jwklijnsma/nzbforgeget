@@ -24,7 +24,7 @@ npm ci && npm run build                                   # the web page, into p
 cp .env.example .env                                      # fill in APP_KEY (cargo run -- key:generate --show) and NNTP_*
 cargo run --release -- db:init                            # tables and folders; prints or creates the admin key
 cargo run --release -- serve --host 0.0.0.0 --port 6789   # NZBGet API + web page + downloader
-# `npm run dev` next to it gives hot reload for the web page
+# `npm run dev` next to it reloads the web page when you change it
 ```
 
 ## Users

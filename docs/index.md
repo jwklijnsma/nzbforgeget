@@ -1,7 +1,7 @@
 # nzbforgeget
 
 **A small, fast Usenet downloader** — the sibling of [nzbforge](https://github.com/jwklijnsma/nzbforge), built the
-same way: a Laravel Rust server with a React (Vite) web page and SQLite. Sonarr, Radarr and the like use it
+same way: a Laravel Rust server with a Preact (Vite) web page and SQLite. Sonarr, Radarr and the like use it
 as if it were NZBGet. People use the web page: upload an NZB file, the server downloads it, and you get a
 link to the files.
 

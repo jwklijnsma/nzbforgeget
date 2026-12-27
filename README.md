@@ -1,7 +1,7 @@
 # nzbforgeget
 
 A small, fast Usenet downloader, the sibling of [nzbforge](https://github.com/jwklijnsma/nzbforge): a
-[Laravel Rust](https://laravel.com/rust) server with a React (Inertia, Vite) web page and SQLite.
+[Laravel Rust](https://laravel.com/rust) server with a Preact (Vite) web page and SQLite.
 
 - **Sonarr, Radarr, Lidarr and Prowlarr** use it as if it were NZBGet (`/jsonrpc`).
 - **People** upload an NZB file on the web page; the server downloads it and gives them a personal link to the files.
@@ -71,7 +71,7 @@ authentik, Keycloak or another OpenID Connect provider: [docs/sso.md](docs/sso.m
 
 ```bash
 cargo fmt --check && cargo clippy --all-targets && cargo test   # the tests bring their own small news server
-npm run dev                                                     # hot reload for the web page, next to `cargo run -- serve`
+npm run dev                                                     # reloads the web page when it changes, next to `cargo run -- serve`
 zensical serve                                                  # the documentation (pip install -r requirements-docs.txt)
 ```
 

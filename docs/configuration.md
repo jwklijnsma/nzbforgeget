@@ -12,9 +12,31 @@ restart nzbforgeget.
 | `DATABASE_URL` | `sqlite:///nzbforgeget.db` (container: `sqlite:////data/nzbforgeget.db`) | The SQLite database: users and the list of downloads. |
 | `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files. A key you set yourself is not written to the log; a generated one is printed once. Later, use `nzbforgeget rotate-key admin`. |
 | `PORT` | `6789` | The port in the container, the same as NZBGet's. |
+| `LOW_MEMORY` | `auto` | `1`: use as little memory as possible, for a small computer. `auto`: on when the computer or container has 1 GB or less. `0`: off. See [below](#running-on-a-small-computer). |
 | `APP_URL` | – | The address people use, e.g. `https://get.example.com`. In production the server then answers only for that host. |
 | `NZBFORGEGET_TRUSTED_HOSTS` | – | Other host names or addresses the server may be reached by, comma separated (Sonarr often uses a container name). |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | Reverse proxies whose `X-Forwarded-*` headers are believed. |
+
+## Running on a small computer
+
+With `LOW_MEMORY=1` (or by itself, on a computer or container with 1 GB or less) these defaults change. A setting you
+set yourself always wins, so **remove `NNTP_CONNECTIONS` from your env file** if it is there:
+
+| Option | Normally | Low memory |
+|---|---|---|
+| `NNTP_CONNECTIONS` | `16` | `4` |
+| `PAR2_MEMORY_MB` | – | `32` |
+| `DB_MAX_CONNECTIONS` | `10` | `3` |
+
+Peak memory of nzbforgeget itself, measured with a download of 2 GB and an NZB of 10 MB (100,000 articles):
+
+| | Waiting | Downloading | With the large NZB |
+|---|---|---|---|
+| Normal | 22 MB | 53 MB | 67 MB |
+| Low memory | 22 MB | 32 MB | 53 MB |
+
+Repairing and unpacking are done by other programs (`par2`, `unrar`, 7-Zip). An archive made with a large dictionary needs
+that much memory to unpack, whatever you set here: give a container at least 256 MB.
 
 ## Usenet server
 
@@ -48,6 +70,7 @@ restart nzbforgeget.
 | Option | Default | What it does |
 |---|---|---|
 | `PAR2` | `1` | Repair with `par2` when articles are missing or damaged, and to give files with scrambled names their real names. With `0` the recovery files are never fetched and any missing article fails the download. |
+| `PAR2_MEMORY_MB` | – | Memory `par2` may use for a repair, in MB. Not set: `par2` decides, by the memory of the computer. Less is slower for a large repair, not worse. |
 | `UNPACK` | `1` | Unpack RAR, 7z and zip archives and join split files (`.001`, `.002`…), then remove the archives. Uses `unrar`, `7zz`/`7z` or `unar`, whichever is installed. |
 
 ## Web page

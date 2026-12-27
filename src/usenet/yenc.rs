@@ -1,5 +1,7 @@
 //! yEnc: how binaries are written into Usenet articles.
 
+use memchr::memchr;
+
 /// One decoded article.
 pub struct Part {
     /// The file name in the article.
@@ -24,9 +26,21 @@ fn number(line: &str, key: &str) -> Option<u64> {
 /// Decodes the body of an article as the server sent it (lines ending in CRLF, dots at the start
 /// of a line doubled).
 pub fn decode(body: &[u8]) -> Result<Part, &'static str> {
-    let mut lines = body
-        .split(|&b| b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let mut rest = Some(body);
+    let mut lines = std::iter::from_fn(|| {
+        let text = rest?;
+        let line = match memchr(b'\n', text) {
+            Some(at) => {
+                rest = Some(&text[at + 1..]);
+                &text[..at]
+            }
+            None => {
+                rest = None;
+                text
+            }
+        };
+        Some(line.strip_suffix(b"\r").unwrap_or(line))
+    });
     let begin = lines
         .by_ref()
         .find(|line| line.starts_with(b"=ybegin "))
@@ -55,17 +69,17 @@ pub fn decode(body: &[u8]) -> Result<Part, &'static str> {
         if line.starts_with(b"..") {
             line = &line[1..];
         }
-        let mut escaped = false;
-        for &byte in line {
-            if escaped {
-                data.push(byte.wrapping_sub(106));
-                escaped = false;
-            } else if byte == b'=' {
-                escaped = true;
-            } else {
-                data.push(byte.wrapping_sub(42));
-            }
+        // Everything between two escapes at once; an escape is rare, about one in a hundred bytes.
+        while let Some(at) = memchr(b'=', line) {
+            data.extend(line[..at].iter().map(|byte| byte.wrapping_sub(42)));
+            let Some(&escaped) = line.get(at + 1) else {
+                line = &[];
+                break;
+            };
+            data.push(escaped.wrapping_sub(106));
+            line = &line[at + 2..];
         }
+        data.extend(line.iter().map(|byte| byte.wrapping_sub(42)));
     }
     let end = end.ok_or("yEnc article is cut off")?;
     let expected = field(&end, "pcrc32")

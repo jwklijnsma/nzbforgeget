@@ -421,15 +421,14 @@ impl Engine {
 
     async fn download(&self, job: &Job, cancel: Arc<AtomicBool>) -> Outcome {
         let settings = &self.0.settings;
-        let text = match tokio::fs::read_to_string(settings.nzb_path(job.id)).await {
-            Ok(text) => text,
+        let path = settings.nzb_path(job.id);
+        let nzb = match tokio::task::spawn_blocking(move || nzb::open(&path)).await {
+            Ok(Ok(nzb)) => nzb,
+            Ok(Err(problem)) => {
+                return Outcome::Broken(format!("The NZB can't be used: {problem}"));
+            }
             Err(error) => return Outcome::Broken(format!("The NZB can't be read: {error}")),
         };
-        let nzb = match nzb::parse(&text) {
-            Ok(nzb) => nzb,
-            Err(problem) => return Outcome::Broken(format!("The NZB can't be used: {problem}")),
-        };
-        drop(text);
         let dir = settings.job_dir(job.id);
         if let Err(error) = tokio::fs::create_dir_all(&dir).await {
             return Outcome::Unreachable(format!("can't write to {}: {error}", dir.display()));
