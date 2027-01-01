@@ -15,7 +15,7 @@ base64 = "0.23"
 crc32fast = "1"
 futures-util = "0.3"
 getrandom = "0.4"
-laravel-rust = { version = "0.5", features = ["database-sqlite"] }
+laravel-rust = { version = "0.7", features = ["database-sqlite"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 md-5 = "0.11"
 memchr = "2"
