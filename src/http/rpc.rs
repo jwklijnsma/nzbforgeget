@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::engine::{Engine, Live};
 use crate::jobs::{self, DONE, DOWNLOADING, Job, PAUSED, PROCESSING, QUEUED, User};
+use crate::torrents;
 
 /// The NZBGet version clients are told: new enough for every call they make.
 const VERSION: &str = "21.1";
@@ -221,25 +222,7 @@ fn config(engine: &Engine) -> Value {
 async fn content_bytes(engine: &Engine, content: &str) -> Result<Vec<u8>, String> {
     let content = content.trim();
     if content.starts_with("http://") || content.starts_with("https://") {
-        if !engine.settings().fetch_urls {
-            return Err("the content is an address and FETCH_URLS is off".into());
-        }
-        let limit = engine.settings().max_nzb;
-        // The address holds the indexer's API key: it is never logged.
-        let response = client::get(content)
-            .total_timeout(Duration::from_secs(60))
-            .await
-            .map_err(|_| "the NZB could not be fetched from the address given".to_string())?;
-        if !response.successful() {
-            return Err(format!(
-                "the address of the NZB answered HTTP {}",
-                response.status().as_u16()
-            ));
-        }
-        if response.bytes().len() > limit {
-            return Err("the NZB at the address given is too large".into());
-        }
-        return Ok(response.bytes().to_vec());
+        return fetch(engine, content).await;
     }
     if content.starts_with('<') {
         return Ok(content.as_bytes().to_vec());
@@ -254,6 +237,29 @@ async fn content_bytes(engine: &Engine, content: &str) -> Result<Vec<u8>, String
             content.len()
         )
     })
+}
+
+/// The NZB or .torrent file at an address a client gave.
+pub async fn fetch(engine: &Engine, address: &str) -> Result<Vec<u8>, String> {
+    if !engine.settings().fetch_urls {
+        return Err("the content is an address and FETCH_URLS is off".into());
+    }
+    let limit = engine.settings().max_nzb;
+    // The address holds the indexer's API key: it is never logged.
+    let response = client::get(address)
+        .total_timeout(Duration::from_secs(60))
+        .await
+        .map_err(|_| "the file could not be fetched from the address given".to_string())?;
+    if !response.successful() {
+        return Err(format!(
+            "the address of the file answered HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    if response.bytes().len() > limit {
+        return Err("the file at the address given is too large".into());
+    }
+    Ok(response.bytes().to_vec())
 }
 
 /// `append`: a new download. The id of the download, or a number below 1 when it is refused.
@@ -275,6 +281,10 @@ async fn append(engine: &Engine, user: &User, params: &[Value]) -> laravel::Resu
             return Ok(json!(-1));
         }
     };
+    if torrents::is_torrent(&nzb) {
+        tracing::warn!("append refused: torrents go through /transmission/rpc");
+        return Ok(json!(-1));
+    }
     let new = jobs::New {
         user_id: user.id,
         name: text(0),
@@ -311,7 +321,7 @@ async fn edit(engine: &Engine, user: &User, params: &[Value]) -> laravel::Result
     for id in ids {
         let Some(job) = jobs::find(id)
             .await?
-            .filter(|job| job.user_id == user.id || user.is_admin)
+            .filter(|job| !job.is_torrent() && (job.user_id == user.id || user.is_admin))
         else {
             continue;
         };
@@ -385,7 +395,12 @@ async fn call(
     method: &str,
     params: &[Value],
 ) -> laravel::Result<Option<Value>> {
-    let mine = || async { jobs::list((!user.is_admin).then_some(user.id)).await };
+    // Torrents have an API of their own (transmission.rs).
+    let mine = || async {
+        let mut list = jobs::list((!user.is_admin).then_some(user.id)).await?;
+        list.retain(|job| !job.is_torrent());
+        Ok::<_, laravel::Error>(list)
+    };
     Ok(Some(match method {
         "version" => json!(VERSION),
         "config" | "loadconfig" => config(engine),
@@ -483,8 +498,8 @@ async fn answer(
     Ok(Json(reply).into_response())
 }
 
-/// `POST /jsonrpc` with HTTP basic auth.
-pub async fn basic(engine: Inject<Engine>, request: Request) -> laravel::Result<Response> {
+/// The user of a request with HTTP basic auth.
+pub async fn basic_user(request: &Request) -> laravel::Result<Option<User>> {
     let header = request.header("authorization").unwrap_or_default();
     let encoded = header
         .strip_prefix("Basic ")
@@ -492,10 +507,15 @@ pub async fn basic(engine: Inject<Engine>, request: Request) -> laravel::Result<
     let credentials = encoded
         .and_then(|encoded| STANDARD.decode(encoded.trim()).ok())
         .and_then(|bytes| String::from_utf8(bytes).ok());
-    let user = match credentials {
-        Some(credentials) => login(&credentials).await?,
-        None => None,
-    };
+    match credentials {
+        Some(credentials) => login(&credentials).await,
+        None => Ok(None),
+    }
+}
+
+/// `POST /jsonrpc` with HTTP basic auth.
+pub async fn basic(engine: Inject<Engine>, request: Request) -> laravel::Result<Response> {
+    let user = basic_user(&request).await?;
     answer(&engine, user, &request).await
 }
 

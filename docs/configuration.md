@@ -27,6 +27,8 @@ set yourself always wins, so **remove `NNTP_CONNECTIONS` from your env file** if
 | `NNTP_CONNECTIONS` | `16` | `4` |
 | `PAR2_MEMORY_MB` | – | `32` |
 | `DB_MAX_CONNECTIONS` | `10` | `3` |
+| `TORRENT_ACTIVE` | `3` | `1` |
+| `TORRENT_PEERS` | `100` | `30` |
 
 Peak memory of nzbforgeget itself, measured with a download of 2 GB and an NZB of 10 MB (100,000 articles):
 
@@ -51,11 +53,27 @@ that much memory to unpack, whatever you set here: give a container at least 256
 | `NNTP_TIMEOUT` | `60` | Seconds a connection may stay silent. |
 | `NNTP_CONNECT_TIMEOUT` | `30` | Seconds to connect and log in. |
 
+## Torrents
+
+See [Torrents](torrents.md).
+
+| Option | Default | What it does |
+|---|---|---|
+| `TORRENTS` | `0` | `1` switches the torrent client and the Transmission API on. |
+| `TORRENT_PORT` | `6881` | TCP port others connect to. Publish and forward it for more speed. |
+| `TORRENT_ACTIVE` | `3` | Torrents fetched at the same time. Seeding ones don't count. |
+| `TORRENT_PEERS` | `100` | Most connections per torrent. |
+| `TORRENT_DHT` | `1` | Find people without a tracker, through the DHT network. Magnet links without trackers need it. Never used for private torrents. |
+| `TORRENT_SEED_RATIO` | `1` | Stop seeding when this many times the size of the torrent was sent. `0`: no such limit. |
+| `TORRENT_SEED_HOURS` | `24` | Stop seeding this many hours after the download finished. `0`: don't seed at all. |
+| `TORRENT_UPLOAD_KB` | `0` | Most KB per second to send, for all torrents together (at least 32). `0`: no limit. |
+| `TORRENT_STALL_HOURS` | `24` | A torrent for which nothing came in this long fails, so Sonarr and Radarr show it. `0`: it waits for ever. |
+
 ## Folders and categories
 
 | Option | Default | What it does |
 |---|---|---|
-| `DATA_DIR` | `data` (container: `/data`) | Work in progress (`inter/<id>/`), the NZB files (`nzb/`) and, unless `DEST_DIR` is set, the results (`complete/`). |
+| `DATA_DIR` | `data` (container: `/data`) | Work in progress (`inter/<id>/`), torrents (`torrent/<id>/`), the NZB and .torrent files (`nzb/`) and, unless `DEST_DIR` is set, the results (`complete/`). |
 | `DEST_DIR` | `DATA_DIR/complete` | Where finished downloads go: `DEST_DIR/<category>/<name>`, or `DEST_DIR/<name>` without a category. On the same disk as `DATA_DIR` the move is instant; on another disk the files are copied. |
 | `CATEGORIES` | `Movies,Series,Music,Software` | The categories the web page offers and the NZBGet API reports. Sonarr and Radarr check that the category you gave them is in this list. |
 
@@ -80,4 +98,4 @@ that much memory to unpack, whatever you set here: give a container at least 256
 | `LINK_DAYS` | `7` | Downloads added on the web page are removed, with their files, this many days after they finished. `0` keeps them. Downloads added through the NZBGet API are never removed this way. |
 | `GUEST_USERS` | *(none)* | User names, separated by commas, whose downloads are removed with their files `GUEST_HOURS` after they were **added**: finished, failed, paused or still waiting, and however they were added. For a shared guest account. |
 | `GUEST_HOURS` | `24` | See `GUEST_USERS`. `0` treats the guest users like everybody else. Checked once an hour, so a download can stay up to an hour longer. |
-| `MAX_NZB_MB` | `64` | Largest NZB file that can be added, in MB. |
+| `MAX_NZB_MB` | `64` | Largest NZB or .torrent file that can be added, in MB. |

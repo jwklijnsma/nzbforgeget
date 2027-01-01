@@ -1,7 +1,7 @@
 //! The downloader: takes the next download from the queue, fetches its articles over all
 //! connections at once, and writes each decoded article straight to its place in the file.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::jobs::{self, DOWNLOADING, FAILED, Job, PROCESSING, QUEUED};
 use crate::postprocess;
 use crate::settings::{Settings, free_path, safe_name};
+use crate::torrents::{self, Torrents};
 use crate::usenet::nntp::{self, Nntp};
 use crate::usenet::nzb::{self, Nzb};
 use crate::usenet::yenc;
@@ -25,7 +26,7 @@ const MAX_OFFSET: u64 = 1 << 40;
 /// After the news server could not be reached, wait this long before the next try.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -44,16 +45,33 @@ pub struct Live {
     pub connections: usize,
     /// The download that is being repaired, unpacked or moved, and which of those.
     pub post: Option<(i64, &'static str)>,
+    /// The torrents that are fetched or seeded.
+    pub torrents: HashMap<i64, torrents::Live>,
     #[serde(skip)]
     cancel: Arc<AtomicBool>,
 }
 
+impl Live {
+    /// Bytes per second that come in, Usenet and torrents together.
+    pub fn total_rate(&self) -> u64 {
+        self.rate + self.torrents.values().map(|one| one.rate).sum::<u64>()
+    }
+
+    /// Bytes per second that go out to others.
+    pub fn up_rate(&self) -> u64 {
+        self.torrents.values().map(|one| one.up_rate).sum()
+    }
+}
+
 struct Inner {
     settings: Settings,
+    torrents: Torrents,
     paused: AtomicBool,
     live: Mutex<Live>,
     retry_at: Mutex<Option<Instant>>,
     started: Instant,
+    /// What clients of the Transmission API must send along; new after every start.
+    session_id: String,
 }
 
 /// One per application.
@@ -271,10 +289,12 @@ impl Engine {
     pub fn new(settings: Settings) -> Self {
         Self(Arc::new(Inner {
             settings,
+            torrents: Torrents::default(),
             paused: AtomicBool::new(false),
             live: Mutex::new(Live::default()),
             retry_at: Mutex::new(None),
             started: Instant::now(),
+            session_id: jobs::random_hex(24).unwrap_or_default(),
         }))
     }
 
@@ -282,8 +302,15 @@ impl Engine {
         &self.0.settings
     }
 
+    pub fn session_id(&self) -> &str {
+        &self.0.session_id
+    }
+
     pub fn live(&self) -> Live {
-        locked(&self.0.live).clone()
+        Live {
+            torrents: self.0.torrents.live(),
+            ..locked(&self.0.live).clone()
+        }
     }
 
     pub fn paused(&self) -> bool {
@@ -317,13 +344,19 @@ impl Engine {
             .unwrap_or(0)
     }
 
-    /// Fetches the next download in the queue, if there is one. The server calls this every second.
+    /// Starts, follows and stops the torrents. The server calls this every second.
+    pub async fn torrent_tick(&self) -> laravel::Result<()> {
+        self.0.torrents.tick(&self.0.settings, self.paused()).await
+    }
+
+    /// Fetches the next NZB in the queue, if there is one. The server calls this every second.
     pub async fn tick(&self) -> laravel::Result<()> {
         let waiting = locked(&self.0.retry_at).is_some_and(|at| Instant::now() < at);
         if self.paused() || waiting || self.0.settings.server.is_none() {
             return Ok(());
         }
         let next: Option<Job> = db::table("jobs")
+            .filter(col("kind").eq(jobs::NZB))
             .filter(col("status").is_in(vec![QUEUED, DOWNLOADING]))
             .order_by(col("priority").desc())
             .order_by(col("id").asc())
@@ -607,6 +640,10 @@ impl Engine {
             && let Some(dest) = result.dest
         {
             let _ = tokio::fs::remove_dir_all(dest).await;
+        }
+        // Not shared with others: the torrent's own copy is no longer needed.
+        if job.is_torrent() && !job.seeding {
+            let _ = tokio::fs::remove_dir_all(self.0.settings.torrent_dir(job.id)).await;
         }
         Ok(())
     }

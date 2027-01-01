@@ -7,6 +7,7 @@ use laravel::db::{self, col, values};
 use serde_json::Value;
 
 use crate::settings::{Settings, safe_name};
+use crate::torrents;
 use crate::usenet::nzb;
 
 /// Waiting for its turn.
@@ -17,6 +18,10 @@ pub const DOWNLOADING: &str = "downloading";
 pub const PROCESSING: &str = "processing";
 pub const DONE: &str = "done";
 pub const FAILED: &str = "failed";
+
+/// The kinds of download.
+pub const NZB: &str = "nzb";
+pub const TORRENT: &str = "torrent";
 
 #[derive(db::FromRow, Clone)]
 pub struct User {
@@ -51,9 +56,21 @@ pub struct Job {
     pub hidden: bool,
     pub added_at: i64,
     pub finished_at: Option<i64>,
+    /// NZB or TORRENT.
+    pub kind: String,
+    /// The hash that names a torrent everywhere.
+    pub info_hash: Option<String>,
+    /// What a torrent sent to others.
+    pub uploaded_bytes: i64,
+    /// A finished torrent that is still shared with others.
+    pub seeding: bool,
 }
 
 impl Job {
+    pub fn is_torrent(&self) -> bool {
+        self.kind == TORRENT
+    }
+
     pub fn finished(&self) -> bool {
         self.status == DONE || self.status == FAILED
     }
@@ -124,40 +141,98 @@ pub struct New<'a> {
     pub params: Value,
 }
 
-/// Checks an NZB and puts it in the queue. The error text is for the person who sent it.
+/// What is stored of a download that was just added.
+struct Entry {
+    kind: &'static str,
+    name: String,
+    hash: Option<String>,
+    bytes: u64,
+    files: usize,
+}
+
+/// Checks an NZB, .torrent file or magnet link and puts it in the queue. The error text is for the
+/// person who sent it.
 pub async fn add(settings: &Settings, new: New<'_>, content: &[u8]) -> Result<Job, String> {
+    if torrents::is_torrent(content) {
+        return add_torrent(settings, new, content).await;
+    }
     // Older NZB files are Latin-1 or start with a byte order mark; the ids and sizes are ASCII.
     let text = String::from_utf8_lossy(content);
     let text = text.trim_start_matches('\u{feff}');
     let parsed = nzb::parse(text)?;
     let name = new.name.trim();
-    let name = name.strip_suffix(".nzb").unwrap_or(name);
-    let category = safe_name(new.category.trim());
-    let category = if new.category.trim().is_empty() {
-        String::new()
-    } else {
-        category
+    let entry = Entry {
+        kind: NZB,
+        name: safe_name(name.strip_suffix(".nzb").unwrap_or(name)),
+        hash: None,
+        bytes: parsed.bytes(),
+        files: parsed.files.len(),
     };
-    let failed = |error: laravel::Error| {
-        tracing::error!("adding a download failed: {error}");
-        "server error".to_string()
+    insert(new, entry, |id| settings.nzb_path(id), text.as_bytes()).await
+}
+
+async fn add_torrent(settings: &Settings, new: New<'_>, content: &[u8]) -> Result<Job, String> {
+    if settings.torrents.is_none() {
+        return Err("torrents are switched off on this server (TORRENTS)".into());
+    }
+    let facts = torrents::read(content)?;
+    if torrents::running(new.user_id, &facts.hash)
+        .await
+        .map_err(server_error)?
+        .is_some()
+    {
+        return Err("you already have this torrent in your list".into());
+    }
+    // The name in the torrent is better than that of the file, which is often a number.
+    let name = facts.name.as_deref().unwrap_or(&facts.hash);
+    let entry = Entry {
+        kind: TORRENT,
+        name: safe_name(name),
+        hash: Some(facts.hash.clone()),
+        bytes: facts.bytes,
+        files: facts.files,
     };
-    let token = random_hex(24).map_err(failed)?;
+    match &facts.magnet {
+        Some(magnet) => insert(new, entry, |id| settings.magnet_path(id), magnet.as_bytes()).await,
+        None => {
+            let content = content.trim_ascii_start();
+            insert(new, entry, |id| settings.torrent_path(id), content).await
+        }
+    }
+}
+
+fn server_error(error: laravel::Error) -> String {
+    tracing::error!("adding a download failed: {error}");
+    "server error".to_string()
+}
+
+async fn insert(
+    new: New<'_>,
+    entry: Entry,
+    path: impl Fn(i64) -> std::path::PathBuf,
+    content: &[u8],
+) -> Result<Job, String> {
+    let category = match new.category.trim() {
+        "" => String::new(),
+        category => safe_name(category),
+    };
+    let token = random_hex(24).map_err(server_error)?;
+    // Held back until its file is there, so the downloader can't be faster.
     let id = db::table("jobs")
         .insert_get_id(
             values! {
                 user_id: new.user_id,
-                name: safe_name(name),
+                name: entry.name,
                 category: category,
                 priority: new.priority,
-                status: if new.paused { PAUSED } else { QUEUED },
+                status: PAUSED,
                 source: new.source.to_string(),
                 token: token,
                 params: new.params,
-                total_bytes: parsed.bytes() as i64,
+                total_bytes: entry.bytes as i64,
                 done_bytes: 0,
                 failed_bytes: 0,
-                files: parsed.files.len() as i64,
+                files: entry.files as i64,
                 damaged: false,
                 par_status: "NONE",
                 unpack_status: "NONE",
@@ -165,25 +240,33 @@ pub async fn add(settings: &Settings, new: New<'_>, content: &[u8]) -> Result<Jo
                 delete_status: "NONE",
                 hidden: false,
                 added_at: now(),
+                kind: entry.kind,
+                info_hash: entry.hash,
+                uploaded_bytes: 0,
+                seeding: false,
             },
             "id",
         )
         .await
-        .map_err(&failed)?;
-    let path = settings.nzb_path(id);
+        .map_err(server_error)?;
+    let path = path(id);
     let written = async {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(&path, text).await
+        tokio::fs::write(&path, content).await?;
+        if !new.paused {
+            set_status(id, QUEUED).await?;
+        }
+        Ok::<_, laravel::Error>(())
     };
     if let Err(error) = written.await {
         let _ = db::table("jobs").filter(col("id").eq(id)).delete().await;
-        return Err(failed(error.into()));
+        return Err(server_error(error));
     }
     find(id)
         .await
-        .map_err(failed)?
+        .map_err(server_error)?
         .ok_or_else(|| "server error".to_string())
 }
 
@@ -195,6 +278,17 @@ pub async fn set_status(id: i64, status: &'static str) -> laravel::Result<()> {
     Ok(())
 }
 
+/// The NZB, .torrent file or magnet link of a download.
+async fn remove_source(settings: &Settings, id: i64) {
+    for path in [
+        settings.nzb_path(id),
+        settings.torrent_path(id),
+        settings.magnet_path(id),
+    ] {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
 /// Removes a download for good: the row, its NZB and everything it downloaded.
 pub async fn delete(settings: &Settings, job: &Job) -> laravel::Result<()> {
     db::table("jobs")
@@ -202,13 +296,14 @@ pub async fn delete(settings: &Settings, job: &Job) -> laravel::Result<()> {
         .delete()
         .await?;
     remove_files(settings, job).await;
-    let _ = tokio::fs::remove_file(settings.nzb_path(job.id)).await;
+    remove_source(settings, job.id).await;
     Ok(())
 }
 
 /// What a download left on disk: its work folder and, when it finished, the result.
 pub async fn remove_files(settings: &Settings, job: &Job) {
     let _ = tokio::fs::remove_dir_all(settings.job_dir(job.id)).await;
+    let _ = tokio::fs::remove_dir_all(settings.torrent_dir(job.id)).await;
     if let Some(dest) = job.dest_dir.as_deref().filter(|dest| !dest.is_empty()) {
         // Only ever a folder this server made, below the folder of finished downloads.
         let dest = std::path::Path::new(dest);
@@ -226,7 +321,8 @@ pub async fn forget(settings: &Settings, job: &Job) -> laravel::Result<()> {
         .delete()
         .await?;
     let _ = tokio::fs::remove_dir_all(settings.job_dir(job.id)).await;
-    let _ = tokio::fs::remove_file(settings.nzb_path(job.id)).await;
+    let _ = tokio::fs::remove_dir_all(settings.torrent_dir(job.id)).await;
+    remove_source(settings, job.id).await;
     Ok(())
 }
 
@@ -239,6 +335,7 @@ pub async fn requeue(settings: &Settings, job: &Job) -> laravel::Result<()> {
             status: QUEUED, done_bytes: 0, failed_bytes: 0, damaged: false, hidden: false,
             par_status: "NONE", unpack_status: "NONE", move_status: "NONE", delete_status: "NONE",
             dest_dir: None::<String>, message: None::<String>, finished_at: None::<i64>,
+            uploaded_bytes: 0, seeding: false,
         })
         .await?;
     Ok(())

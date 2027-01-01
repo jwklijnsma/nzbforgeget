@@ -18,6 +18,7 @@ Documentation: <https://jwklijnsma.github.io/nzbforgeget/>
 | **Fast** | All connections fetch at once; every article is decoded and written straight to its place in the file |
 | **Only what is needed** | Recovery files are fetched only when something is missing; a download that can't be repaired stops early and is reported as failed |
 | **Repair and unpack** | `par2`, RAR, 7z, zip, split files; the result moves to `DEST_DIR/<category>/<name>` |
+| **Torrents** | Optional (`TORRENTS=1`): magnet links and `.torrent` files, seeding limits, and a Transmission API for Sonarr and Radarr ([docs](docs/torrents.md)) |
 | **Personal** | Every user has an API key and their own downloads |
 | **Admin page** | What is being fetched and unpacked right now, speed, users, and everybody's downloads with live progress |
 | **Download links** | `/d/<token>` shows the progress and the files: one by one (resumable) or all as a `.tar` |
@@ -63,6 +64,7 @@ authentik, Keycloak or another OpenID Connect provider: [docs/sso.md](docs/sso.m
 | `DEST_DIR` | `DATA_DIR/complete` | Where finished downloads go. |
 | `CATEGORIES` | `Movies,Series,Music,Software` | The categories on offer. |
 | `PAR2`, `UNPACK` | `1`, `1` | Repair and unpack after the download. |
+| `TORRENTS` | `0` | `1` switches the torrent client on. |
 | `LINK_DAYS` | `7` | Downloads added on the web page are removed after this many days (`0` keeps them). |
 | `GUEST_USERS` | | Users whose downloads are removed `GUEST_HOURS` (24) hours after they were added, finished or not. |
 | `ADMIN_KEY` | random | API key of the first admin; a generated one is printed once. |
@@ -82,7 +84,7 @@ to run the light ones on a self-hosted runner with the label `projects`.
 
 ## Limits
 
-One news server, one download at a time, no speed limit, JSON-RPC only. See [docs/limits.md](docs/limits.md)
+One news server, one Usenet download at a time, no speed limit, JSON-RPC only. See [docs/limits.md](docs/limits.md)
 and [docs/security.md](docs/security.md).
 
 MIT licensed.

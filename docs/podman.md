@@ -18,6 +18,9 @@ The units carry `AutoUpdate=registry`, so `systemctl --user enable --now podman-
 on the latest release. The unit restarts the container when its health check (`/healthz`) fails 10 times in
 a row.
 
+For [torrents](torrents.md), switch on the line `PublishPort=6881:6881` in `nzbforgeget.container` and set `TORRENTS=1` in the
+env file.
+
 ## Where the downloads go
 
 Finished downloads are in `/data/complete/<category>/<name>` on the volume. Sonarr and Radarr must be able to

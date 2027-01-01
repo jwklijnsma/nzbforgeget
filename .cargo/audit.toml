@@ -1,0 +1,8 @@
+# Advisories that `cargo audit` (security.yml) passes over, each with the reason.
+[advisories]
+ignore = [
+    # ringbuf 0.4, through librqbit-utp: a double free when dropping an element panics. It only holds
+    # bytes there, which have nothing to drop, and uTP is not switched on. Remove this line when librqbit
+    # uses ringbuf 0.5.2 or later.
+    "RUSTSEC-2026-0293",
+]

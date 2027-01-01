@@ -1,13 +1,14 @@
 //! The JSON API of the web page (`/web/...`).
 
-use laravel::db::{self, col};
+use laravel::db::{self, col, values};
 use laravel::http::{IntoResponse, Request, Response, StatusCode};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::engine::{Engine, Live};
-use crate::jobs::{self, DOWNLOADING, FAILED, Job, PAUSED, PROCESSING, QUEUED, User};
+use crate::jobs::{self, DONE, DOWNLOADING, FAILED, Job, PAUSED, PROCESSING, QUEUED, User};
 use crate::sso::{self, Sso};
+use crate::torrents;
 
 /// An error as the web page reads it: a status and `{"detail": "..."}`.
 pub struct Fail(pub StatusCode, pub String);
@@ -76,8 +77,11 @@ async fn own(user: &User, id: i64) -> Result<Job, Fail> {
 pub fn view(job: &Job, live: &Live) -> Value {
     let fetching = live.job == Some(job.id);
     let total = job.total_bytes.max(0) as u64;
+    let torrent = live.torrents.get(&job.id);
     let remaining = if fetching {
         live.remaining
+    } else if let Some(torrent) = torrent.filter(|_| !job.finished()) {
+        torrent.remaining
     } else if [QUEUED, PAUSED, DOWNLOADING].contains(&job.status.as_str()) {
         (job.total_bytes - job.done_bytes - job.failed_bytes).max(0) as u64
     } else {
@@ -87,15 +91,21 @@ pub fn view(job: &Job, live: &Live) -> Value {
         (PROCESSING, Some((id, stage))) if id == job.id => stage,
         (PROCESSING, _) => "Queued for unpacking",
         (DOWNLOADING, _) if fetching => "Downloading",
+        (DOWNLOADING, _) if torrent.is_some() => torrent.map_or("", |torrent| torrent.state),
         (DOWNLOADING | QUEUED, _) => "Queued",
         (PAUSED, _) => "Paused",
         (FAILED, _) => "Failed",
+        (DONE, _) if job.seeding => "Done, seeding",
         _ => "Done",
     };
     json!({
         "id": job.id, "name": job.name, "category": job.category, "status": job.status, "state": state,
         "total": total, "remaining": remaining.min(total), "failed": job.failed_bytes,
-        "rate": if fetching { live.rate } else { 0 },
+        "rate": if fetching { live.rate } else { torrent.map_or(0, |torrent| torrent.rate) },
+        "kind": job.kind, "seeding": job.seeding,
+        "peers": torrent.map_or(0, |torrent| torrent.peers),
+        "up_rate": torrent.map_or(0, |torrent| torrent.up_rate),
+        "uploaded": torrent.map_or(job.uploaded_bytes.max(0) as u64, |torrent| torrent.uploaded),
         "message": job.message, "source": job.source, "added": job.added_at, "finished": job.finished_at,
         "link": format!("/d/{}", job.token),
     })
@@ -115,6 +125,7 @@ pub async fn me(engine: Inject<Engine>, request: Request) -> Reply {
     Ok(Json(json!({
         "username": user.username, "is_admin": user.is_admin, "categories": settings.categories,
         "link_days": settings.link_days, "server": settings.server.is_some(),
+        "torrents": settings.torrents.is_some(),
         "guest_hours": settings.guest_hours_of(&user.username),
     })))
 }
@@ -134,7 +145,8 @@ pub async fn list(engine: Inject<Engine>, request: Request) -> Reply {
     Ok(Json(json!({
         "jobs": rows,
         "status": {
-            "paused": engine.paused(), "rate": live.rate, "connections": live.connections,
+            "paused": engine.paused(), "rate": live.total_rate(), "up_rate": live.up_rate(),
+            "connections": live.connections,
             "free": engine.free_space(), "uptime": engine.uptime(),
         },
     })))
@@ -185,15 +197,29 @@ pub async fn admin(engine: Inject<Engine>, request: Request) -> Reply {
         })
         .collect();
     let settings = engine.settings();
+    let running = |status: &str| {
+        all.iter()
+            .filter(|job| job.status == status && live.torrents.contains_key(&job.id))
+            .count()
+    };
+    let fetched = running(DOWNLOADING);
+    let torrents = settings.torrents.as_ref().map(|options| {
+        json!({
+            "fetching": fetched, "seeding": running(DONE), "port": options.port,
+            "peers": live.torrents.values().map(|torrent| torrent.peers).sum::<usize>(),
+        })
+    });
     Ok(Json(json!({
         "jobs": rows,
         "users": people,
         "status": {
             "paused": engine.paused(), "server": settings.server.as_ref().map(|server| server.host.clone()),
-            "rate": live.rate, "connections": live.connections, "max_connections": settings.connections,
+            "rate": live.total_rate(), "up_rate": live.up_rate(), "torrents": torrents,
+            "connections": live.connections, "max_connections": settings.connections,
             "free": engine.free_space(), "uptime": engine.uptime(),
             "fetching": live.job, "processing": live.post.map(|(id, _)| id),
-            "waiting": count(&[QUEUED, DOWNLOADING]).saturating_sub(usize::from(live.job.is_some())),
+            "waiting": count(&[QUEUED, DOWNLOADING])
+                .saturating_sub(usize::from(live.job.is_some()) + fetched),
             "paused_jobs": count(&[PAUSED]), "unpacking": count(&[PROCESSING]),
             "done": count(&[jobs::DONE]), "failed": count(&[FAILED]),
         },
@@ -206,7 +232,7 @@ struct UploadParams {
     category: Option<String>,
 }
 
-/// The body is the NZB file itself; its name and category are in the address.
+/// The body is the NZB file, the .torrent file or the magnet link itself; its name and category are in the address.
 pub async fn upload(engine: Inject<Engine>, request: Request) -> Result<Response, Fail> {
     let user = user(&request).await?;
     let params: UploadParams = request.query().await?;
@@ -217,7 +243,7 @@ pub async fn upload(engine: Inject<Engine>, request: Request) -> Result<Response
     let Some(content) = request.content().filter(|content| !content.is_empty()) else {
         return fail(
             StatusCode::BAD_REQUEST,
-            "Send the NZB file as the body of the request",
+            "Send the NZB file, torrent file or magnet link as the body of the request",
         );
     };
     let new = jobs::New {
@@ -233,11 +259,16 @@ pub async fn upload(engine: Inject<Engine>, request: Request) -> Result<Response
         source: "web",
         params: json!([]),
     };
+    let what = if torrents::is_torrent(content) {
+        "torrent"
+    } else {
+        "NZB"
+    };
     match jobs::add(engine.settings(), new, content).await {
         Ok(job) => Ok((StatusCode::CREATED, Json(view(&job, &engine.live()))).into_response()),
         Err(problem) => fail(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("This NZB can't be used: {problem}"),
+            format!("This {what} can't be used: {problem}"),
         ),
     }
 }
@@ -265,7 +296,13 @@ pub async fn act(
         }
         "resume" if job.status == PAUSED => jobs::set_status(id, QUEUED).await?,
         "retry" if job.finished() => jobs::requeue(engine.settings(), &job).await?,
-        "pause" | "resume" | "retry" => {
+        "unseed" if job.seeding => {
+            db::table("jobs")
+                .filter(col("id").eq(id))
+                .update(values! { seeding: false })
+                .await?;
+        }
+        "pause" | "resume" | "retry" | "unseed" => {
             return fail(StatusCode::CONFLICT, "Not possible right now");
         }
         _ => return fail(StatusCode::NOT_FOUND, "No such action"),
@@ -305,7 +342,9 @@ pub async fn share(engine: Inject<Engine>, Params(token): Params<String>) -> Rep
     };
     let mut shown = view(&job, &engine.live());
     shown["files"] = files(&job).into();
-    for private in ["id", "source", "category"] {
+    for private in [
+        "id", "source", "category", "kind", "seeding", "peers", "up_rate", "uploaded",
+    ] {
         shown.as_object_mut().map(|fields| fields.remove(private));
     }
     Ok(Json(shown))

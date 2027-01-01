@@ -27,6 +27,8 @@ Press **Test**, then **Save**.
     `DEST_DIR/<category>/<name>` under the path nzbforgeget reports. Use the same mount in both containers
     ([how](podman.md#where-the-downloads-go)), or a *Remote Path Mapping*.
 
+For torrents, add this server a second time as **Transmission**: [how](torrents.md#sonarr-and-radarr).
+
 ## What they see
 
 | In Sonarr / Radarr | In nzbforgeget |

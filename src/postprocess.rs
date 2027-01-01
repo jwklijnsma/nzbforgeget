@@ -361,7 +361,70 @@ async fn move_to(from: PathBuf, to: PathBuf) -> std::io::Result<()> {
     .await?
 }
 
+/// The same files in another folder: the same place on the disk under two names when that is
+/// possible, so it costs no space, and copies otherwise.
+fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            link_tree(&entry.path(), &target)?;
+        } else if std::fs::hard_link(entry.path(), &target).is_err() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// A torrent was checked piece by piece while it came in and has its real names: it is only
+/// unpacked and moved. The torrent's own folder stays as it is, to seed from.
+async fn torrent(settings: &Settings, job: &Job, stage: &impl Fn(&'static str)) -> Outcome {
+    let mut outcome = Outcome {
+        par: "NONE",
+        unpack: "NONE",
+        moved: "NONE",
+        dest: None,
+        message: None,
+    };
+    let dir = settings.job_dir(job.id);
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    let (from, to) = (settings.torrent_dir(job.id), dir.clone());
+    let linked = tokio::task::spawn_blocking(move || link_tree(&from, &to)).await;
+    let moved = async {
+        linked??;
+        if settings.unpack {
+            stage("Unpacking");
+            // An archive that can't be unpacked is still what the torrent holds.
+            let (status, problem) = unpack(&dir, None).await;
+            match problem {
+                Some(problem) => tracing::info!("{}: not unpacked: {problem}", job.name),
+                None => outcome.unpack = status,
+            }
+        }
+        stage("Moving");
+        let dest = destination(settings, job);
+        move_to(dir.clone(), dest.clone()).await?;
+        Ok::<_, std::io::Error>(dest)
+    };
+    match moved.await {
+        Ok(dest) => {
+            outcome.moved = "SUCCESS";
+            outcome.dest = Some(dest);
+        }
+        Err(error) => {
+            outcome.moved = "FAILURE";
+            outcome.message = Some(format!("Can't move the files of the torrent: {error}"));
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+        }
+    }
+    outcome
+}
+
 pub async fn run(settings: &Settings, job: &Job, stage: &impl Fn(&'static str)) -> Outcome {
+    if job.is_torrent() {
+        return torrent(settings, job, stage).await;
+    }
     let dir = settings.job_dir(job.id);
     let mut outcome = Outcome {
         par: "NONE",

@@ -31,13 +31,24 @@ pub fn temp_dir() -> PathBuf {
 }
 
 pub fn application() -> Application {
+    application_with(&[])
+}
+
+/// An application with the torrent client switched on.
+pub fn torrent_application() -> Application {
+    application_with(&[("TORRENTS", "1"), ("TORRENT_DHT", "0")])
+}
+
+fn application_with(extra: &[(&'static str, &str)]) -> Application {
+    let mut vars = vec![
+        ("DB_CONNECTION", "sqlite".to_string()),
+        ("DATABASE_URL", "sqlite::memory:".to_string()),
+        ("DATA_DIR", temp_dir().to_string_lossy().into_owned()),
+    ];
+    vars.extend(extra.iter().map(|(name, value)| (*name, value.to_string())));
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("DB_CONNECTION", "sqlite".to_string()),
-            ("DATABASE_URL", "sqlite::memory:".to_string()),
-            ("DATA_DIR", temp_dir().to_string_lossy().into_owned()),
-        ])
+        .with_envs(vars)
         .with_config(|config, _| {
             // One connection that stays open, or every query would get its own empty database.
             let mut memory = laravel::config::database::ConnectionConfig::new("sqlite::memory:");

@@ -60,6 +60,8 @@ nav button.on { color: var(--bar-ink); background: rgba(255,255,255,.16); }
 .drop.over { border-color: var(--accent); background: var(--hover); }
 .drop p { margin: 0; color: var(--muted); }
 .drop .cat { margin-left: auto; color: var(--muted); }
+.magnet { display: flex; gap: 8px; margin-top: 10px; }
+.magnet input { flex: 1; min-width: 0; }
 .added { overflow-wrap: anywhere; }
 
 /* ---- admin ---- */
