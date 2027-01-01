@@ -21,6 +21,26 @@ const TABLES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS ix_jobs_user ON jobs (user_id)",
 ];
 
+/// Columns that came later: added to a database made by an older version.
+const COLUMNS: &[(&str, &str)] = &[
+    (
+        "kind",
+        "ALTER TABLE jobs ADD COLUMN kind VARCHAR(8) NOT NULL DEFAULT 'nzb'",
+    ),
+    (
+        "info_hash",
+        "ALTER TABLE jobs ADD COLUMN info_hash VARCHAR(40)",
+    ),
+    (
+        "uploaded_bytes",
+        "ALTER TABLE jobs ADD COLUMN uploaded_bytes BIGINT NOT NULL DEFAULT 0",
+    ),
+    (
+        "seeding",
+        "ALTER TABLE jobs ADD COLUMN seeding BOOLEAN NOT NULL DEFAULT 0",
+    ),
+];
+
 pub async fn statement(sql: &'static str) -> laravel::Result<()> {
     db::default_connection()?.query(sql).statement().await?;
     Ok(())
@@ -31,6 +51,16 @@ pub async fn create() -> laravel::Result<()> {
     statement("PRAGMA journal_mode=WAL").await?;
     for sql in TABLES {
         statement(sql).await?;
+    }
+    for (column, sql) in COLUMNS {
+        let there: Option<i64> = db::default_connection()?
+            .query("SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = ?")
+            .bind(*column)
+            .scalar()
+            .await?;
+        if there == Some(0) {
+            statement(sql).await?;
+        }
     }
     Ok(())
 }

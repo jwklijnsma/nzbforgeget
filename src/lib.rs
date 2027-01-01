@@ -10,6 +10,7 @@ pub mod schema;
 pub mod settings;
 pub mod sso;
 pub mod tar;
+pub mod torrents;
 pub mod usenet;
 
 pub use app::{configure, trusted_hosts};

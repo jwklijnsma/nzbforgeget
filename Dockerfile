@@ -58,7 +58,8 @@ COPY --from=ui /src/public/build/ public/build/
 COPY --chmod=755 docker/nzbforgeget.sh /usr/local/bin/nzbforgeget
 USER nzbforgeget
 VOLUME /data
-EXPOSE 6789
+# The web page and the APIs; 6881 is for other torrent clients, when TORRENTS=1.
+EXPOSE 6789 6881
 # Web page, NZBGet API and downloader in one process.
 HEALTHCHECK --interval=60s --timeout=30s --start-period=60s --retries=5 CMD ["nzbforgeget", "health"]
 CMD ["nzbforgeget", "start"]

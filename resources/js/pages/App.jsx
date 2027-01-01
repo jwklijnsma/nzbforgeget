@@ -82,7 +82,7 @@ function Progress({ job }) {
         <span style={{ width: `${failed ? 100 : p}%` }} />
       </div>
       <small>
-        {job.state}{job.status === "downloading" && job.rate ? ` · ${p}% · ${fmtSize(job.rate)}/s · ${fmtLeft(job.remaining, job.rate)}` : busy(job) && p > 0 && p < 100 ? ` · ${p}%` : ""}
+        {job.state}{job.seeding ? ` · ${fmtSize(job.uploaded)} sent${job.up_rate ? ` · ↑ ${fmtSize(job.up_rate)}/s` : ""}` : job.status === "downloading" && job.kind === "torrent" && !job.rate ? (job.total ? ` · ${p}% · ${job.peers} peers` : "") : job.status === "downloading" && job.rate ? ` · ${p}% · ${fmtSize(job.rate)}/s · ${fmtLeft(job.remaining, job.rate)}` : busy(job) && p > 0 && p < 100 ? ` · ${p}%` : ""}
         {failed && job.message ? `: ${job.message}` : ""}
       </small>
     </div>
@@ -163,16 +163,34 @@ function Upload({ api, me, onAdded }) {
   const [over, setOver] = useState(false);
   const [working, setWorking] = useState(false);
   const [note, setNote] = useState(null); // { error } or { added: [jobs] }
+  const [magnet, setMagnet] = useState("");
   const input = useRef(null);
+  const types = me.torrents ? [".nzb", ".torrent"] : [".nzb"];
+  const what = me.torrents ? "NZB or torrent files" : "NZB files";
+  const add = (name, body, type) => {
+    const query = new URLSearchParams({ name, category });
+    return api(`/web/jobs?${query}`, { method: "POST", body, headers: { "Content-Type": type } });
+  };
+  const sendMagnet = async (e) => {
+    e.preventDefault();
+    const link = magnet.trim();
+    if (!/^magnet:/i.test(link)) { setNote({ error: "A magnet link starts with magnet:?" }); return; }
+    setWorking(true);
+    try {
+      setNote({ added: [await add("", link, "text/plain")] });
+      setMagnet("");
+    } catch (err) { setNote({ error: err.message }); }
+    setWorking(false);
+    onAdded();
+  };
   const send = async (files) => {
-    const list = [...files].filter((f) => f.name.toLowerCase().endsWith(".nzb"));
-    if (!list.length) { setNote({ error: "Choose one or more .nzb files." }); return; }
+    const list = [...files].filter((f) => types.some((end) => f.name.toLowerCase().endsWith(end)));
+    if (!list.length) { setNote({ error: `Choose one or more ${types.join(" or ")} files.` }); return; }
     setWorking(true);
     const added = [];
     try {
       for (const file of list) {
-        const query = new URLSearchParams({ name: file.name, category });
-        added.push(await api(`/web/jobs?${query}`, { method: "POST", body: file, headers: { "Content-Type": "application/x-nzb" } }));
+        added.push(await add(file.name, file, file.name.toLowerCase().endsWith(".torrent") ? "application/x-bittorrent" : "application/x-nzb"));
       }
       setNote({ added });
     } catch (e) { setNote({ error: e.message, added }); }
@@ -186,9 +204,9 @@ function Upload({ api, me, onAdded }) {
       <div className={`drop ${over ? "over" : ""}`}
         onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); send(e.dataTransfer.files); }}>
-        <p>Drop NZB files here, or</p>
-        <label className="btn">Choose NZB files
-          <input ref={input} className="sr" type="file" accept=".nzb" multiple disabled={working} onChange={(e) => send(e.target.files)} />
+        <p>Drop {what} here, or</p>
+        <label className="btn">Choose {what}
+          <input ref={input} className="sr" type="file" accept={types.join(",")} multiple disabled={working} onChange={(e) => send(e.target.files)} />
         </label>
         <label className="cat">Category{" "}
           <select value={category} onChange={(e) => setCategory(e.target.value)}>
@@ -197,7 +215,13 @@ function Upload({ api, me, onAdded }) {
           </select>
         </label>
       </div>
-      {!me.server && <p className="error">No news server is set up yet (NNTP_HOST): downloads wait in the queue.</p>}
+      {me.torrents && (
+        <form className="magnet" onSubmit={sendMagnet}>
+          <input type="text" value={magnet} placeholder="Or paste a magnet link" aria-label="Magnet link" onChange={(e) => setMagnet(e.target.value)} />
+          <button className="btn" disabled={working || !magnet.trim()}>Add</button>
+        </form>
+      )}
+      {!me.server && <p className="error">No news server is set up yet (NNTP_HOST): NZB downloads wait in the queue.</p>}
       {working && <p className="count">Uploading…</p>}
       {note?.error && <p className="error" role="alert">{note.error}</p>}
       {note?.added?.map((j) => (
@@ -260,11 +284,11 @@ function Downloads({ api, me }) {
       <Upload api={api} me={me} onAdded={load} />
       <div className="toolbar">
         <h2>My downloads</h2>
-        {status && <span className="count">{status.paused ? "Paused" : status.rate ? `${fmtSize(status.rate)}/s over ${status.connections} connections` : "Idle"} · {fmtSize(status.free)} free</span>}
+        {status && <span className="count">{status.paused ? "Paused" : status.rate ? `${fmtSize(status.rate)}/s${status.connections ? ` over ${status.connections} connections` : ""}` : "Idle"}{status.up_rate ? ` · ↑ ${fmtSize(status.up_rate)}/s` : ""} · {fmtSize(status.free)} free</span>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       <JobTable jobs={data?.jobs} open={open} show={show} act={act}
-        empty="Nothing here yet. Add an NZB file above; Sonarr and Radarr add theirs through the NZBGet API." />
+        empty={`Nothing here yet. Add ${me.torrents ? "an NZB file, torrent file or magnet link" : "an NZB file"} above; Sonarr and Radarr add theirs through the API.`} />
     </main>
   );
 }
@@ -285,7 +309,8 @@ function Admin({ api }) {
   const tab = (value, label, n) => (
     <button key={value} className={`chip ${filter === value ? "on" : ""}`} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}{n != null && ` ${n}`}</button>
   );
-  const active = s.waiting + s.paused_jobs + s.unpacking + (s.fetching ? 1 : 0);
+  const t = s.torrents; // null when torrents are off
+  const active = s.waiting + s.paused_jobs + s.unpacking + (s.fetching ? 1 : 0) + (t ? t.fetching : 0);
   return (
     <main className="wrap">
       <div className="cards">
@@ -294,14 +319,15 @@ function Admin({ api }) {
             <h3>Downloader</h3>
             <button className="btn" onClick={(e) => act(e, `/web/downloading/${s.paused ? "resume" : "pause"}`)}>{s.paused ? "Resume all" : "Pause all"}</button>
           </div>
-          {!s.server ? <p className="error">No news server is set up (NNTP_HOST).</p>
+          {!s.server && !t ? <p className="error">No news server is set up (NNTP_HOST).</p>
             : s.paused ? <p><b>Paused.</b> Nothing is fetched until you resume.</p>
             : fetching ? (
               <>
                 <p className="what"><b>{fetching.name}</b>{fetching.owner && <span className="tag">{fetching.owner}</span>}</p>
                 <Progress job={fetching} />
               </>
-            ) : <p className="count">Idle: nothing to fetch.</p>}
+            ) : !t?.fetching && <p className="count">Idle: nothing to fetch.</p>}
+          {!s.paused && t?.fetching > 0 && <p className="what">Fetching {t.fetching} {t.fetching === 1 ? "torrent" : "torrents"}</p>}
           {processing && (
             <p className="what">{processing.state}: <b>{processing.name}</b>{processing.owner && <span className="tag">{processing.owner}</span>}</p>
           )}
@@ -312,6 +338,8 @@ function Admin({ api }) {
             <dt>Speed</dt><dd>{fmtSize(s.rate)}/s</dd>
             <dt>Connections</dt><dd>{s.connections} of {s.max_connections}</dd>
             <dt>News server</dt><dd>{s.server || "–"}</dd>
+            {t && <><dt>Torrents</dt><dd>{t.fetching} fetching, {t.seeding} seeding</dd><dt>Peers</dt><dd>{t.peers}</dd></>}
+            {t && <><dt>Sending</dt><dd>{fmtSize(s.up_rate)}/s</dd></>}
             <dt>Free space</dt><dd>{fmtSize(s.free)}</dd>
             <dt>Running for</dt><dd>{fmtUptime(s.uptime)}</dd>
           </dl>
@@ -349,15 +377,16 @@ function FragmentRow({ job, open, onShow, act, owners }) {
   return (
     <>
       <tr className={open ? "sel" : ""} onClick={onShow}>
-        <td className="name"><button className="link" aria-expanded={!!open}>{job.name}</button>{job.category && <span className="tag">{job.category}</span>}{job.source === "api" && <span className="tag">API</span>}</td>
+        <td className="name"><button className="link" aria-expanded={!!open}>{job.name}</button>{job.category && <span className="tag">{job.category}</span>}{job.kind === "torrent" && <span className="tag">Torrent</span>}{job.source === "api" && <span className="tag">API</span>}</td>
         {owners && <td className="c-owner">{job.owner || "–"}</td>}
         <td><Progress job={job} /></td>
-        <td className="num c-size">{fmtSize(job.total)}</td>
+        <td className="num c-size">{job.total ? fmtSize(job.total) : "–"}</td>
         <td className="c-date">{fmtDate(job.added)}</td>
         <td className="c-act">
           <CopyLink job={job} />
           {(job.status === "queued" || job.status === "downloading") && <button className="link" onClick={(e) => act(e, `/web/jobs/${job.id}/pause`)}>Pause</button>}
           {job.status === "paused" && <button className="link" onClick={(e) => act(e, `/web/jobs/${job.id}/resume`)}>Resume</button>}
+          {job.seeding && <button className="link" title="Stop sharing this torrent with others; the files stay" onClick={(e) => act(e, `/web/jobs/${job.id}/unseed`)}>Stop seeding</button>}
           {job.status === "failed" && <button className="link" onClick={(e) => act(e, `/web/jobs/${job.id}/retry`)}>Retry</button>}
           <button className="link danger" onClick={(e) => window.confirm(`Remove ${job.name} and its files?`) ? act(e, `/web/jobs/${job.id}`, "DELETE") : e.stopPropagation()}>Remove</button>
         </td>

@@ -2,7 +2,7 @@ use laravel::http::middleware::LimitBody;
 use laravel::inertia;
 use laravel::prelude::*;
 
-use crate::http::{rpc, share, web};
+use crate::http::{rpc, share, transmission, web};
 use crate::settings::env_or;
 use crate::sso;
 
@@ -24,6 +24,12 @@ pub fn routes(route: &mut Router) {
     route
         .post("/{credentials}/jsonrpc", rpc::in_path)
         .middleware(limit);
+
+    // The Transmission API, for the torrents of Sonarr, Radarr and the like.
+    route
+        .post("/transmission/rpc", transmission::rpc)
+        .middleware(limit);
+    route.get("/transmission/rpc", transmission::rpc);
 
     // The JSON API of the web page.
     route.get("/web/me", web::me);

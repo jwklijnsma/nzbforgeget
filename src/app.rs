@@ -74,6 +74,13 @@ pub fn configure() -> ApplicationBuilder {
                 .immediately()
                 .when(|host| host.is_server());
             ticks
+                .every(1.second(), async |engine: Inject<Engine>| {
+                    engine.torrent_tick().await
+                })
+                .name("torrents")
+                .immediately()
+                .when(|host| host.is_server());
+            ticks
                 .every(1.hour(), async |engine: Inject<Engine>| {
                     engine.expire().await
                 })

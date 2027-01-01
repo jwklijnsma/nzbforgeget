@@ -35,6 +35,7 @@ link to the files.
 | **Fast downloads** | All connections fetch at once; each article is decoded and written straight to its place in the file, nothing is assembled afterwards |
 | **Only what is needed** | Recovery files (`.vol…par2`) are fetched only when articles are missing or damaged; a download that can't be repaired stops early and is reported as failed, so Sonarr and Radarr pick another release |
 | **Repair and unpack** | par2 repair, RAR, 7z and zip unpacking, joining of split files; then the result moves to `DEST_DIR/<category>/<name>` |
+| **Torrents** | Magnet links and `.torrent` files, with seeding limits and a Transmission API for Sonarr and Radarr. Optional, [off by default](torrents.md) |
 | **Personal downloads** | Every user has an API key and sees only their own downloads |
 | **Admin page** | What is being fetched and unpacked right now, speed, users, and everybody's downloads with live progress |
 | **Download links** | Each download has a link that shows its progress and its files: per file (resumable) or everything as one `.tar` |

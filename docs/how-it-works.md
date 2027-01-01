@@ -32,6 +32,18 @@ flowchart LR
 The work folder keeps a small note of the files that are finished, so after a restart or a pause only the
 unfinished files are fetched again.
 
+## Torrents
+
+With [`TORRENTS=1`](torrents.md), torrents are fetched in the same process by [rqbit](https://github.com/ikatson/rqbit)'s
+library, a few at a time and next to the Usenet download. Every second the server compares what runs with the list of
+downloads, and starts, pauses or stops torrents to match.
+
+1. A magnet link is first turned into a .torrent file, by asking somebody who has it.
+2. The torrent is fetched into `torrent/<id>/`. Every piece is checked against the hash in the torrent.
+3. When it is complete, its files are hard linked into the work folder (copied when that can't be done), unpacked and
+   moved as described below. Repair and renaming are skipped: the files are complete and have their real names.
+4. It seeds from `torrent/<id>/` until it has given back enough; then that folder goes.
+
 ## After fetching
 
 Repair, unpack and move run next to the downloader, so the next download starts while the previous one is

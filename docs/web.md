@@ -11,6 +11,8 @@ accepted on the web page.
 Drop one or more `.nzb` files on **Add a download**, or choose them. A category is optional: with one, the
 result goes to that category's folder. The download joins the queue at once and you get its **download link**.
 
+With [torrents](torrents.md) switched on, `.torrent` files and magnet links can be added here too.
+
 ## The download link
 
 Every download has a link of the form `http://<host>:6789/d/<token>`. It opens a page that follows the

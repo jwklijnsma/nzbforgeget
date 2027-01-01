@@ -15,10 +15,12 @@ pub fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 }
 
 /// LOW_MEMORY: smaller steps, for a small computer. What is set wins.
-const LOW_MEMORY: [(&str, &str); 3] = [
+const LOW_MEMORY: [(&str, &str); 5] = [
     ("NNTP_CONNECTIONS", "4"),
     ("PAR2_MEMORY_MB", "32"),
     ("DB_MAX_CONNECTIONS", "3"),
+    ("TORRENT_ACTIVE", "1"),
+    ("TORRENT_PEERS", "30"),
 ];
 
 /// With this much memory or less, LOW_MEMORY is on unless it is set to 0.
@@ -74,6 +76,27 @@ pub struct Server {
     pub password: String,
 }
 
+/// The torrent client, when it is switched on.
+#[derive(Clone)]
+pub struct TorrentSettings {
+    /// Where other people's torrent clients connect to.
+    pub port: u16,
+    /// Torrents that are fetched at the same time; seeding ones don't count.
+    pub active: usize,
+    /// Most connections per torrent.
+    pub peers: usize,
+    /// Find people without a tracker (never used for private torrents).
+    pub dht: bool,
+    /// Seeding stops at this many times the size of the torrent (0: no such limit)...
+    pub seed_ratio: f64,
+    /// ...or after this many hours, whichever comes first. 0: no seeding.
+    pub seed_hours: u64,
+    /// Most kilobytes per second to send, for all torrents together; 0: no limit.
+    pub upload_kb: u32,
+    /// A torrent nothing came in for this long fails; 0: it waits for ever.
+    pub stall_hours: u64,
+}
+
 #[derive(Clone)]
 pub struct Settings {
     /// Work in progress (`inter/`), the NZB files (`nzb/`) and, unless DEST_DIR is set, `complete/`.
@@ -82,6 +105,7 @@ pub struct Settings {
     pub dest_dir: PathBuf,
     pub categories: Vec<String>,
     pub server: Option<Server>,
+    pub torrents: Option<TorrentSettings>,
     pub connections: usize,
     /// Tries per article before it counts as missing.
     pub retries: u32,
@@ -134,6 +158,24 @@ impl Settings {
             user: get("NNTP_USER").unwrap_or_default(),
             password: get("NNTP_PASS").unwrap_or_default(),
         });
+        let torrents = flag("TORRENTS", false).then(|| TorrentSettings {
+            port: number("TORRENT_PORT", 6881).clamp(1, 65535) as u16,
+            active: number("TORRENT_ACTIVE", 3).clamp(1, 50) as usize,
+            peers: number("TORRENT_PEERS", 100).clamp(1, 1000) as usize,
+            dht: flag("TORRENT_DHT", true),
+            seed_ratio: get("TORRENT_SEED_RATIO")
+                .and_then(|value| value.trim().parse().ok())
+                .filter(|ratio: &f64| ratio.is_finite())
+                .unwrap_or(1.0)
+                .max(0.0),
+            seed_hours: number("TORRENT_SEED_HOURS", 24).min(1 << 20),
+            // Blocks of 16 KB are sent in one go, so a lower limit could never send one.
+            upload_kb: match number("TORRENT_UPLOAD_KB", 0) {
+                0 => 0,
+                limit => limit.clamp(32, 1 << 21) as u32,
+            },
+            stall_hours: number("TORRENT_STALL_HOURS", 24).min(1 << 20),
+        });
         Self {
             data_dir,
             dest_dir,
@@ -144,6 +186,7 @@ impl Settings {
                 .map(str::to_string)
                 .collect(),
             server,
+            torrents,
             connections: number("NNTP_CONNECTIONS", 16).clamp(1, 100) as usize,
             retries: number("NNTP_RETRIES", 3).clamp(1, 20) as u32,
             timeout: Duration::from_secs(number("NNTP_TIMEOUT", 60).max(1)),
@@ -182,6 +225,25 @@ impl Settings {
 
     pub fn nzb_path(&self, id: i64) -> PathBuf {
         self.data_dir.join("nzb").join(format!("{id}.nzb"))
+    }
+
+    /// The .torrent file of a torrent.
+    pub fn torrent_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join("nzb").join(format!("{id}.torrent"))
+    }
+
+    /// The magnet link of a torrent that was added with one.
+    pub fn magnet_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join("nzb").join(format!("{id}.magnet"))
+    }
+
+    pub fn torrents_dir(&self) -> PathBuf {
+        self.data_dir.join("torrent")
+    }
+
+    /// The folder a torrent is fetched into and seeds from.
+    pub fn torrent_dir(&self, id: i64) -> PathBuf {
+        self.torrents_dir().join(id.to_string())
     }
 
     /// Where the downloads of a category end up.
