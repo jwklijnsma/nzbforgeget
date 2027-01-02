@@ -6,7 +6,7 @@ After=network-online.target
 
 [Container]
 ContainerName=nzbforgeget
-Image=ghcr.io/jwklijnsma/nzbforgeget:latest@sha256:1f168aa5844ff26feb7ae632ccb984f10f37d6aa309078aa6b1257899ff89bd7
+Image=ghcr.io/jwklijnsma/nzbforgeget:latest@sha256:b151f92dcd9298e66daacd410287fbb315200a0bfb1dfaed16d2c129a12bde5e
 AutoUpdate=registry
 Network=nzbforgeget.network
 Volume=nzbforgeget-data.volume:/data:Z
