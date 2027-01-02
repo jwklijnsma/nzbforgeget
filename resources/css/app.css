@@ -67,6 +67,7 @@ nav button.on { color: var(--bar-ink); background: rgba(255,255,255,.16); }
 /* ---- admin ---- */
 .cards { display: grid; grid-template-columns: 1.3fr 1fr 1.3fr; gap: 14px; margin-bottom: 18px; align-items: stretch; }
 .cards .card { margin-bottom: 0; min-width: 0; }
+.cards .wide { grid-column: 1 / -1; }
 .cardhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
 .cardhead h3 { margin: 0; }
 .card .what { overflow-wrap: anywhere; margin: 8px 0 6px; }

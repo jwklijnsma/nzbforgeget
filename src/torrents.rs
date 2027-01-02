@@ -13,14 +13,15 @@ use laravel::http::client::reqwest::Url;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Magnet,
-    ManagedTorrent, Session, SessionOptions, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig,
+    ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions, TorrentStatsState,
 };
 use serde::Serialize;
 use tokio::task::JoinHandle;
 
 use crate::engine::locked;
 use crate::jobs::{self, DONE, DOWNLOADING, FAILED, Job, PAUSED, PROCESSING, QUEUED};
+use crate::proxy::{Bridge, Proxy};
 use crate::settings::{Settings, TorrentSettings, safe_name};
 
 /// After the torrent client could not start (the port is taken), wait this long before the next try.
@@ -117,6 +118,89 @@ fn read_magnet(text: &str) -> Result<Facts, String> {
     })
 }
 
+/// A proxy only carries TCP, while rqbit asks udp:// trackers directly: those must go.
+fn proxied(tracker: &str) -> bool {
+    Url::parse(tracker).is_ok_and(|url| ["http", "https"].contains(&url.scheme()))
+}
+
+const NO_TRACKER: &str = "It can't be fetched through the HTTP proxy: it names no http or https tracker, and a proxy \
+                          can't reach other trackers or the DHT network";
+
+/// A magnet link with only the trackers a proxy can reach.
+fn proxied_magnet(magnet: &str) -> Result<String, String> {
+    let given = Url::parse(magnet).map_err(|error| error.to_string())?;
+    let mut clean = Url::parse("magnet:").map_err(|error| error.to_string())?;
+    let mut trackers = 0;
+    for (key, value) in given.query_pairs() {
+        if key == "tr" {
+            if !proxied(&value) {
+                continue;
+            }
+            trackers += 1;
+        }
+        clean.query_pairs_mut().append_pair(&key, &value);
+    }
+    if trackers == 0 {
+        return Err(NO_TRACKER.into());
+    }
+    Ok(clean.to_string())
+}
+
+/// A .torrent file with only the trackers a proxy can reach. What is hashed stays as it was.
+fn proxied_file(content: &[u8]) -> Result<Vec<u8>, String> {
+    let meta = librqbit::torrent_from_bytes(content).map_err(|error| error.to_string())?;
+    let mut clean = b"d13:announce-listl".to_vec();
+    let mut trackers = 0;
+    for tracker in meta.iter_announce() {
+        let tracker: &[u8] = tracker.as_ref();
+        if std::str::from_utf8(tracker).is_ok_and(proxied) {
+            trackers += 1;
+            clean.extend(format!("l{}:", tracker.len()).into_bytes());
+            clean.extend(tracker);
+            clean.push(b'e');
+        }
+    }
+    if trackers == 0 {
+        return Err(NO_TRACKER.into());
+    }
+    clean.extend(b"e4:info");
+    clean.extend(meta.info.raw_bytes.as_ref());
+    clean.push(b'e');
+    Ok(clean)
+}
+
+const PROXY: &str = "torrent_proxy";
+
+/// The address of the HTTP proxy to use: of the environment, or else what an admin set.
+pub async fn proxy(options: &TorrentSettings) -> laravel::Result<Option<String>> {
+    if options.proxy.is_some() {
+        return Ok(options.proxy.clone());
+    }
+    db::default_connection()?
+        .query("SELECT value FROM settings WHERE name = ?")
+        .bind(PROXY)
+        .scalar()
+        .await
+}
+
+/// Keeps the address an admin set; an empty one switches the proxy off. The next tick uses it.
+pub async fn set_proxy(address: &str) -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    if address.is_empty() {
+        let sql = "DELETE FROM settings WHERE name = ?";
+        connection.query(sql).bind(PROXY).statement().await?;
+    } else {
+        let sql = "INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)";
+        connection
+            .query(sql)
+            .bind(PROXY)
+            .bind(address.to_string())
+            .statement()
+            .await?;
+    }
+    Ok(())
+}
+
 /// A torrent of this user that is waiting, being fetched or seeding, by its hash.
 pub async fn running(user_id: i64, hash: &str) -> laravel::Result<Option<Job>> {
     let found: Vec<Job> = db::table("jobs")
@@ -192,6 +276,9 @@ impl Active {
 struct Run {
     /// Made when the first torrent is there: without torrents no port is open.
     session: Option<Arc<Session>>,
+    /// The address of the HTTP proxy the session was or will be made with.
+    proxy: Option<String>,
+    bridge: Option<Bridge>,
     retry_at: Option<Instant>,
     active: HashMap<i64, Active>,
     /// Folders of torrents that ended while the server was off have been removed.
@@ -202,6 +289,7 @@ struct Run {
 pub struct Torrents {
     run: tokio::sync::Mutex<Run>,
     live: Mutex<HashMap<i64, Live>>,
+    proxy_problem: Mutex<Option<String>>,
 }
 
 fn row(id: i64, status: &'static str) -> laravel::db::Builder {
@@ -221,18 +309,27 @@ async fn fail(job: &Job, message: String) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn open(settings: &Settings, options: &TorrentSettings) -> Result<Arc<Session>, String> {
+/// With a proxy everything goes through it or not at all: no DHT (that is UDP), and no open port.
+async fn open(
+    settings: &Settings,
+    options: &TorrentSettings,
+    bridge: Option<&Bridge>,
+) -> Result<Arc<Session>, String> {
     let _ = librqbit::try_increase_nofile_limit();
     let session = SessionOptions {
         // Nothing is kept outside DATA_DIR, and the local network is not searched.
-        dht: options.dht.then_some(DhtSessionConfig {
+        dht: (options.dht && bridge.is_none()).then_some(DhtSessionConfig {
             bootstrap_addrs: None,
             port: None,
             persistence: None,
         }),
         persistence: None,
         disable_local_service_discovery: true,
-        listen: Some(ListenerOptions {
+        connect: bridge.map(|bridge| ConnectionOptions {
+            proxy_url: Some(bridge.url.clone()),
+            ..Default::default()
+        }),
+        listen: bridge.is_none().then(|| ListenerOptions {
             listen_addr: (Ipv6Addr::UNSPECIFIED, options.port).into(),
             ..Default::default()
         }),
@@ -279,14 +376,47 @@ impl Run {
         if self.retry_at.is_some_and(|at| Instant::now() < at) {
             return Err(None);
         }
-        match open(settings, options).await {
-            Ok(session) => Ok(self.session.insert(session).clone()),
+        let opened = async {
+            let bridge = match &self.proxy {
+                Some(address) => {
+                    let proxy = Proxy::parse(address);
+                    let proxy = proxy.map_err(|problem| format!("the HTTP proxy: {problem}"))?;
+                    Some(Bridge::start(proxy).await?)
+                }
+                None => None,
+            };
+            Ok((open(settings, options, bridge.as_ref()).await?, bridge))
+        };
+        match opened.await {
+            Ok((session, bridge)) => {
+                self.bridge = bridge;
+                Ok(self.session.insert(session).clone())
+            }
             Err(problem) => {
                 tracing::warn!("the torrent client can't start: {problem}");
                 self.retry_at = Some(Instant::now() + RETRY_AFTER);
                 Err(Some(problem))
             }
         }
+    }
+
+    /// Stops everything, for a session with another proxy. The torrents carry on in that one.
+    async fn close(&mut self) -> laravel::Result<()> {
+        let ids: Vec<i64> = self.active.keys().copied().collect();
+        for id in ids {
+            let uploaded = self.active.get(&id).map_or(0, |active| active.uploaded);
+            self.stop(id).await;
+            db::table("jobs")
+                .filter(col("id").eq(id))
+                .update(values! { uploaded_bytes: uploaded as i64 })
+                .await?;
+        }
+        if let Some(session) = self.session.take() {
+            session.stop().await;
+        }
+        self.bridge = None;
+        self.retry_at = None;
+        Ok(())
     }
 
     /// Stops a torrent. Its files stay.
@@ -313,6 +443,10 @@ impl Run {
         content: Vec<u8>,
         peers: Vec<SocketAddr>,
     ) -> Result<(), String> {
+        let content = match self.proxy {
+            Some(_) => proxied_file(&content)?,
+            None => content,
+        };
         let dir = settings.torrent_dir(job.id);
         tokio::fs::create_dir_all(&dir)
             .await
@@ -349,6 +483,10 @@ impl Run {
         let magnet = tokio::fs::read_to_string(settings.magnet_path(job.id))
             .await
             .map_err(|error| format!("The torrent can't be read: {error}"))?;
+        let magnet = match self.proxy {
+            Some(_) => proxied_magnet(&magnet)?,
+            None => magnet,
+        };
         let task = tokio::spawn(resolve(session.clone(), magnet));
         self.active
             .insert(job.id, Active::new(Phase::Resolving(task), job));
@@ -361,6 +499,11 @@ impl Torrents {
         locked(&self.live).clone()
     }
 
+    /// What is wrong with the HTTP proxy, as of the last connection through it.
+    pub fn proxy_problem(&self) -> Option<String> {
+        locked(&self.proxy_problem).clone()
+    }
+
     /// Brings what runs in line with the list of downloads. The server calls this every second, so
     /// whoever pauses, removes or retries a download only has to change the list.
     pub async fn tick(&self, settings: &Settings, paused: bool) -> laravel::Result<()> {
@@ -369,6 +512,12 @@ impl Torrents {
         };
         let mut run = self.run.lock().await;
         let run = &mut *run;
+        let proxy = proxy(options).await?;
+        if run.proxy != proxy {
+            run.close().await?;
+            run.proxy = proxy;
+        }
+        *locked(&self.proxy_problem) = run.bridge.as_ref().and_then(Bridge::problem);
         let mut rows: Vec<Job> = db::table("jobs")
             .filter(col("kind").eq(jobs::TORRENT))
             .order_by(col("priority").desc())

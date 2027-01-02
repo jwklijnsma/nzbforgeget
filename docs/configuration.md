@@ -67,6 +67,7 @@ See [Torrents](torrents.md).
 | `TORRENT_SEED_RATIO` | `1` | Stop seeding when this many times the size of the torrent was sent. `0`: no such limit. |
 | `TORRENT_SEED_HOURS` | `24` | Stop seeding this many hours after the download finished. `0`: don't seed at all. |
 | `TORRENT_UPLOAD_KB` | `0` | Most KB per second to send, for all torrents together (at least 32). `0`: no limit. |
+| `TORRENT_PROXY` | – | HTTP proxy for all torrent traffic, e.g. `http://gluetun:8888` or `http://user:password@gluetun:8888`. Not set: an admin can set it on the Admin page. See [what works through it](torrents.md#through-an-http-proxy-gluetun). |
 | `TORRENT_STALL_HOURS` | `24` | A torrent for which nothing came in this long fails, so Sonarr and Radarr show it. `0`: it waits for ever. |
 
 ## Folders and categories

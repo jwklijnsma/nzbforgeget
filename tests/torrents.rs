@@ -22,7 +22,9 @@ use librqbit::{
     AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions, Session, SessionOptions,
 };
 use serde_json::{Value, json};
-use support::{application, basic, content, seed, temp_dir, torrent_application, web_server};
+use support::{
+    application, basic, content, http_proxy, seed, temp_dir, torrent_application, web_server,
+};
 
 const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -40,9 +42,16 @@ struct Swarm {
     file: Vec<u8>,
     hash: String,
     tracker: String,
+    /// Where the seeder listens.
+    port: u16,
 }
 
 async fn swarm() -> Swarm {
+    swarm_with(&[]).await
+}
+
+/// With more trackers in the torrent file.
+async fn swarm_with(more: &[String]) -> Swarm {
     let port = free_port();
     // The tracker's answer: one peer, 127.0.0.1:port.
     let mut reply = b"d8:intervali60e5:peers6:".to_vec();
@@ -57,7 +66,7 @@ async fn swarm() -> Swarm {
     std::fs::write(dir.join("extras/notes.txt"), b"sun").unwrap();
     let options = CreateTorrentOptions {
         name: Some("Holiday"),
-        trackers: vec![tracker.clone()],
+        trackers: [more, std::slice::from_ref(&tracker)].concat(),
         piece_length: Some(65536),
     };
     let torrent = librqbit::create_torrent(&dir, options, &BlockingSpawner::new(1))
@@ -66,6 +75,7 @@ async fn swarm() -> Swarm {
     let file = torrent.as_bytes().unwrap();
     let options = SessionOptions {
         dht: None,
+        disable_trackers: true,
         disable_local_service_discovery: true,
         listen: Some(ListenerOptions {
             listen_addr: (Ipv4Addr::LOCALHOST, port).into(),
@@ -93,6 +103,7 @@ async fn swarm() -> Swarm {
         hash: torrent.info_hash().as_string(),
         file: file.to_vec(),
         tracker,
+        port,
     }
 }
 
@@ -304,6 +315,117 @@ async fn pausing_a_running_torrent_keeps_what_it_has(app: Application) -> larave
     assert!(!engine.settings().dest_dir.join("Movies/Holiday").exists());
     until(&engine, added.id, done).await;
     assert!(engine.settings().dest_dir.join("Movies/Holiday").exists());
+    Ok(())
+}
+
+#[laravel::test(app = torrent_application)]
+async fn with_a_proxy_everything_goes_through_it(app: Application) -> laravel::Result<()> {
+    let _ = app;
+    seed().await?;
+    // A UDP tracker can't be asked through the proxy, so it may not be asked at all.
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let direct = format!("udp://{}/announce", udp.local_addr().unwrap());
+    let swarm = swarm_with(std::slice::from_ref(&direct)).await;
+    let (port, tunnels) = http_proxy("me:p@ss").await;
+    let proxy = format!("http://me:p%40ss@127.0.0.1:{port}");
+    let engine = engine(&[("TORRENT_PROXY", &proxy), ("TORRENT_SEED_HOURS", "0")]).await;
+    let peer = format!("127.0.0.1:{}", swarm.port);
+    let tracker = swarm.tracker.split('/').nth(2).unwrap().to_string();
+
+    let file = add(&engine, 2, &swarm.file).await.unwrap();
+    until(&engine, file.id, done).await;
+    let used = std::mem::take(&mut *tunnels.lock().unwrap());
+    assert!(used.contains(&peer) && used.contains(&tracker), "{used:?}");
+
+    let magnet = format!(
+        "magnet:?xt=urn:btih:{}&tr={direct}&tr={}",
+        swarm.hash, swarm.tracker
+    );
+    let magnet = add(&engine, 3, magnet.as_bytes()).await.unwrap();
+    until(&engine, magnet.id, done).await;
+    let used = std::mem::take(&mut *tunnels.lock().unwrap());
+    assert!(used.contains(&peer) && used.contains(&tracker), "{used:?}");
+    assert_eq!(engine.proxy_problem(), None);
+
+    // Nobody can connect from outside.
+    let own = engine.settings().torrents.as_ref().unwrap().port;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", own))
+            .await
+            .is_err()
+    );
+
+    let lost = format!("magnet:?xt=urn:btih:{HASH}&tr={direct}");
+    let lost = add(&engine, 2, lost.as_bytes()).await.unwrap();
+    engine.torrent_tick().await?;
+    let lost = job(lost.id).await;
+    assert_eq!(lost.status, jobs::FAILED);
+    assert!(lost.message.unwrap().contains("no http or https tracker"));
+    let mut buffer = [0; 64];
+    assert!(udp.try_recv(&mut buffer).is_err());
+    Ok(())
+}
+
+#[laravel::test(app = torrent_application)]
+async fn a_proxy_that_does_not_work_is_not_gone_around(app: Application) -> laravel::Result<()> {
+    seed().await?;
+    let swarm = swarm().await;
+    let (port, tunnels) = http_proxy("me:secret").await;
+    let set = |key: &'static str, address: String| {
+        app.post("/web/torrents/proxy")
+            .header("x-api-key", key)
+            .body(address)
+    };
+    let shown = async || -> Value {
+        let reply = app.get("/web/admin").header("x-api-key", "admin-key").await;
+        reply.assert_ok().json()["status"]["torrents"]["proxy"].clone()
+    };
+    assert!(shown().await.is_null());
+    set("jan-key", format!("127.0.0.1:{port}"))
+        .await
+        .assert_status(403);
+    for bad in ["socks5://x:1", "http://x/path", "http://"] {
+        set("admin-key", bad.into()).await.assert_status(422);
+    }
+    set("admin-key", format!("http://me:wrong@127.0.0.1:{port}"))
+        .await
+        .assert_ok();
+    let now = shown().await;
+    assert_eq!(now["address"], format!("http://me:•••@127.0.0.1:{port}"));
+    assert_eq!(now["env"], false);
+
+    let engine = engine(&[("TORRENT_SEED_HOURS", "0")]).await;
+    let added = add(&engine, 2, &swarm.file).await.unwrap();
+    for _ in 0..40 {
+        engine.torrent_tick().await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(job(added.id).await.status, jobs::DOWNLOADING);
+    assert!(engine.proxy_problem().unwrap().contains("password"));
+    assert!(tunnels.lock().unwrap().is_empty());
+
+    // Changed while it runs: the torrent carries on through the new one.
+    set("admin-key", format!("me:secret@127.0.0.1:{port}"))
+        .await
+        .assert_ok();
+    until(&engine, added.id, done).await;
+    assert!(!tunnels.lock().unwrap().is_empty());
+
+    // Switched off: direct again.
+    set("admin-key", String::new()).await.assert_ok();
+    assert!(shown().await.is_null());
+    tunnels.lock().unwrap().clear();
+    let other = add(&engine, 3, &swarm.file).await.unwrap();
+    until(&engine, other.id, done).await;
+    assert!(tunnels.lock().unwrap().is_empty());
+
+    // An address in the environment that can't be used is not ignored either.
+    let engine = self::engine(&[("TORRENT_PROXY", "socks5://127.0.0.1:1")]).await;
+    let stuck = add(&engine, 1, &swarm.file).await.unwrap();
+    engine.torrent_tick().await?;
+    let stuck = job(stuck.id).await;
+    assert_eq!(stuck.status, jobs::QUEUED);
+    assert!(stuck.message.unwrap().contains("only an HTTP proxy"));
     Ok(())
 }
 

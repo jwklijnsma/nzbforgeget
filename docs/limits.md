@@ -11,7 +11,8 @@
 - **Scrambled names need par2.** Files posted under random names without an extension are renamed by a par2
   run. Without par2 files in the post, or without `par2` installed, they keep the names they came with, and
   archives among them are not unpacked.
-- **Torrents**: BitTorrent v1 and hybrid torrents only, always with all their files, and no proxy or VPN setting. The
+- **Torrents**: BitTorrent v1 and hybrid torrents only, always with all their files. Through an
+  [HTTP proxy](torrents.md#through-an-http-proxy-gluetun) there are no UDP trackers, DHT or incoming connections. The
   system must know IPv6; an IPv6 address is not needed, but with `ipv6.disable=1` on the kernel command line the
   torrent client can't start. A torrent with more than 5000 files is refused.
 - **Archives inside archives** are not unpacked a second time.

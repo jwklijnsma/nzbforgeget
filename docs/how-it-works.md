@@ -44,6 +44,9 @@ downloads, and starts, pauses or stops torrents to match.
    moved as described below. Repair and renaming are skipped: the files are complete and have their real names.
 4. It seeds from `torrent/<id>/` until it has given back enough; then that folder goes.
 
+rqbit can use a SOCKS5 proxy, not an HTTP one. With an [HTTP proxy](torrents.md#through-an-http-proxy-gluetun) set, a small
+SOCKS5 server inside nzbforgeget, on `127.0.0.1` and with a password of its own, turns each connection into a `CONNECT`.
+
 ## After fetching
 
 Repair, unpack and move run next to the downloader, so the next download starts while the previous one is

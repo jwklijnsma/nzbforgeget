@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::engine::{Engine, Live};
 use crate::jobs::{self, DONE, DOWNLOADING, FAILED, Job, PAUSED, PROCESSING, QUEUED, User};
+use crate::proxy::Proxy;
 use crate::sso::{self, Sso};
 use crate::torrents;
 
@@ -203,9 +204,19 @@ pub async fn admin(engine: Inject<Engine>, request: Request) -> Reply {
             .count()
     };
     let fetched = running(DOWNLOADING);
+    let proxy = match &settings.torrents {
+        Some(options) => torrents::proxy(options).await?.map(|address| {
+            let (shown, problem) = match Proxy::parse(&address) {
+                Ok(proxy) => (Some(proxy.shown()), engine.proxy_problem()),
+                Err(problem) => (None, Some(problem)),
+            };
+            json!({ "address": shown, "env": options.proxy.is_some(), "problem": problem })
+        }),
+        None => None,
+    };
     let torrents = settings.torrents.as_ref().map(|options| {
         json!({
-            "fetching": fetched, "seeding": running(DONE), "port": options.port,
+            "fetching": fetched, "seeding": running(DONE), "port": options.port, "proxy": proxy,
             "peers": live.torrents.values().map(|torrent| torrent.peers).sum::<usize>(),
         })
     });
@@ -333,6 +344,40 @@ pub async fn pause_all(
         _ => return fail(StatusCode::NOT_FOUND, "No such action"),
     }
     Ok(Json(json!({ "paused": engine.paused() })))
+}
+
+/// Sets the HTTP proxy of the torrent client (admins): the body is its address, nothing removes it.
+pub async fn torrent_proxy(engine: Inject<Engine>, request: Request) -> Reply {
+    if !user(&request).await?.is_admin {
+        return fail(StatusCode::FORBIDDEN, "Admin only");
+    }
+    let Some(options) = &engine.settings().torrents else {
+        return fail(
+            StatusCode::CONFLICT,
+            "Torrents are switched off on this server (TORRENTS)",
+        );
+    };
+    if options.proxy.is_some() {
+        return fail(
+            StatusCode::CONFLICT,
+            "The proxy is set in the environment (TORRENT_PROXY): change it there",
+        );
+    }
+    let address = request.content().map(|body| String::from_utf8_lossy(body));
+    let address = address.as_deref().unwrap_or_default().trim();
+    if address.len() > 1024 {
+        return fail(StatusCode::UNPROCESSABLE_ENTITY, "That address is too long");
+    }
+    if !address.is_empty()
+        && let Err(problem) = Proxy::parse(address)
+    {
+        return fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("This proxy can't be used: {problem}"),
+        );
+    }
+    torrents::set_proxy(address).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// What a download link shows: the state of the download and, once it is done, its files.

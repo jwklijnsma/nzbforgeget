@@ -19,6 +19,7 @@ laravel-rust = { version = "0.7", features = ["database-sqlite"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 md-5 = "0.11"
 memchr = "2"
+percent-encoding = "2"
 quick-xml = { version = "0.43", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }

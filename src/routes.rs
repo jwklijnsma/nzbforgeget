@@ -42,6 +42,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/web/jobs/{id}", web::delete);
     route.get("/web/admin", web::admin);
     route.post("/web/downloading/{action}", web::pause_all);
+    route.post("/web/torrents/proxy", web::torrent_proxy);
 
     // Single sign-on (optional).
     route.get("/web/sso", sso::info);

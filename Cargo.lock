@@ -3428,6 +3428,7 @@ dependencies = [
  "librqbit",
  "md-5",
  "memchr",
+ "percent-encoding",
  "quick-xml 0.43.0",
  "rustix",
  "serde",

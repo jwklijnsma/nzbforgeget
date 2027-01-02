@@ -11,7 +11,7 @@ TORRENTS=1
 
 !!! warning "Know what you switch on"
     A torrent is fetched from other people, and you send to them too. Everyone in the same torrent sees the IP address
-    of your server. There is no VPN or proxy in nzbforgeget; if you want one, route the whole container through it.
+    of your server, unless you use an [HTTP proxy](#through-an-http-proxy-gluetun) or route the whole container through a VPN.
     Every user can add torrents, guest users too. Only fetch and share what you have the right to.
 
 ## On the web page
@@ -48,6 +48,38 @@ podman run … -p 6789:6789 -p 6881:6881 -e TORRENTS=1 ghcr.io/jwklijnsma/nzbfor
 ```
 
 With another `TORRENT_PORT`, publish that same number on both sides: it is the one others are told.
+
+## Through an HTTP proxy (gluetun)
+
+Torrents can go through an HTTP proxy, such as the one of a [gluetun](https://github.com/qdm12/gluetun) VPN container.
+Usenet downloads and the web page don't use it. Set it in one of two places:
+
+- **On the Admin page**, under *HTTP proxy for torrents*. It works at once; torrents that run are started again through it.
+- **In the environment**, which wins; the Admin page then only shows it:
+
+```ini
+TORRENT_PROXY=http://gluetun:8888
+# With a login:
+# TORRENT_PROXY=http://user:password@gluetun:8888
+```
+
+Switch the proxy of gluetun on with `HTTPPROXY=on` (and `HTTPPROXY_USER` and `HTTPPROXY_PASSWORD` for a login), and put
+both containers on the same network so `gluetun` can be found by name. Write special characters in a password as in a web
+address: `@` is `%40`. Another proxy must allow `CONNECT` to any port.
+
+With a proxy, torrent traffic goes through it **or not at all**. When the proxy is down or refuses the login, nothing is
+fetched and the Admin page says why. That has a price, because an HTTP proxy carries only TCP and only outward:
+
+| | Through an HTTP proxy |
+|---|---|
+| Trackers | Only `http://` and `https://` ones. `udp://` trackers are left out; a torrent without any other fails with a message. |
+| DHT | Off, whatever `TORRENT_DHT` says. |
+| The port | Closed: nobody can connect to this server, so there are fewer people and it seeds less. |
+
+Many public torrents have only `udp://` trackers. To fetch those as well, route the whole container through the VPN
+instead (`--network container:gluetun`, and publish port 6789 on the gluetun container) and leave the proxy empty.
+
+A `.torrent` file that Sonarr, Radarr or Prowlarr gives by address is fetched from the indexer directly, as an NZB is.
 
 ## Sonarr and Radarr
 
