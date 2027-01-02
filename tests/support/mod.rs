@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use app::jobs::key_hash;
 use app::schema;
@@ -148,6 +148,51 @@ pub async fn web_server(body: Vec<u8>) -> u16 {
         }
     });
     port
+}
+
+/// An HTTP proxy on a free local port that wants this login (`user:password`, or nothing). Gives the
+/// port, and the addresses it made tunnels to.
+pub async fn http_proxy(login: &str) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let wanted = base64::engine::general_purpose::STANDARD.encode(login);
+    let wanted = (!login.is_empty()).then(|| format!("Proxy-Authorization: Basic {wanted}"));
+    let tunnels = Arc::new(Mutex::new(Vec::new()));
+    let made = tunnels.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (wanted, made) = (wanted.clone(), made.clone());
+            tokio::spawn(async move {
+                let mut socket = BufReader::new(socket);
+                let mut head = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head.push(line.trim().to_string());
+                }
+                let target = head[0].split(' ').nth(1).unwrap().to_string();
+                if !head[0].starts_with("CONNECT ")
+                    || wanted.is_some_and(|line| !head.contains(&line))
+                {
+                    let _ = socket.write_all(b"HTTP/1.1 407 No\r\n\r\n").await;
+                    return;
+                }
+                let Ok(mut other) = tokio::net::TcpStream::connect(&target).await else {
+                    let _ = socket.write_all(b"HTTP/1.1 502 No\r\n\r\n").await;
+                    return;
+                };
+                made.lock().unwrap().push(target);
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nX-Proxy: yes\r\n\r\n")
+                    .await;
+                let _ = tokio::io::copy_bidirectional(&mut socket, &mut other).await;
+            });
+        }
+    });
+    (port, tunnels)
 }
 
 /// A news server on a free local port that has `articles`. Gives the port.

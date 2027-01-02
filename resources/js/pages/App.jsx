@@ -295,9 +295,46 @@ function Downloads({ api, me }) {
 
 const fmtUptime = (s) => (s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`);
 
+// The HTTP proxy of the torrent client. Its password is never sent back, so a change means typing it again.
+function TorrentProxy({ api, proxy, onSaved }) {
+  const [value, setValue] = useState("");
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  const save = async (address) => {
+    setWorking(true);
+    try {
+      await api("/web/torrents/proxy", { method: "POST", body: address, headers: { "Content-Type": "text/plain" } });
+      setValue(""); setError("");
+    } catch (e) { setError(e.message); }
+    setWorking(false);
+    onSaved();
+  };
+  const remove = () => window.confirm("Stop using the proxy? Others in a torrent then see the address of this server.") && save("");
+  return (
+    <section className="card wide">
+      <div className="cardhead">
+        <h3>HTTP proxy for torrents</h3>
+        {proxy && !proxy.env && <button className="link danger" disabled={working} onClick={remove}>Remove</button>}
+      </div>
+      {proxy ? <p className="what">{proxy.address && <>Torrents go through <b>{proxy.address}</b></>}{proxy.env && <span className="tag">TORRENT_PROXY</span>}</p>
+        : <p className="count">None: torrents connect directly, and others see the address of this server.</p>}
+      {proxy?.problem && <p className="error" role="alert">Not working: {proxy.problem}. Nothing is fetched around the proxy.</p>}
+      {proxy?.env ? <p className="count">Set in the environment; change it there.</p> : (
+        <form className="magnet" onSubmit={(e) => { e.preventDefault(); save(value.trim()); }}>
+          <input type="text" value={value} placeholder="http://gluetun:8888 or http://user:password@gluetun:8888" aria-label="Address of the HTTP proxy"
+            autoComplete="off" spellCheck={false} onChange={(e) => setValue(e.target.value)} />
+          <button className="btn" disabled={working || !value.trim()}>{proxy ? "Change" : "Use proxy"}</button>
+        </form>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+      {proxy && <p className="count">Only torrents with an http or https tracker work through an HTTP proxy, and nobody can connect to this server.</p>}
+    </section>
+  );
+}
+
 // The admin page: what the downloader is doing right now, and everybody's downloads.
 function Admin({ api }) {
-  const { data, open, error, act, show } = useJobs(api, "/web/admin");
+  const { data, open, error, load, act, show } = useJobs(api, "/web/admin");
   const [filter, setFilter] = useState("active");
   const [who, setWho] = useState("");
   if (!data) return <main className="wrap">{error && <p className="error" role="alert">{error}</p>}</main>;
@@ -358,6 +395,7 @@ function Admin({ api }) {
             </tbody>
           </table>
         </section>
+        {t && <TorrentProxy api={api} proxy={t.proxy} onSaved={load} />}
       </div>
       <div className="toolbar">
         <h2>{who ? `Downloads of ${who}` : "All downloads"}</h2>

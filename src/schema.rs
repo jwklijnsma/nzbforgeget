@@ -17,6 +17,8 @@ const TABLES: &[&str] = &[
      hidden BOOLEAN NOT NULL, added_at BIGINT NOT NULL, finished_at BIGINT)",
     // The users single sign-on made. A login never becomes a user that was made with an API key.
     "CREATE TABLE IF NOT EXISTS sso_users (user_id INTEGER PRIMARY KEY)",
+    // What admins set on the web page.
+    "CREATE TABLE IF NOT EXISTS settings (name VARCHAR(64) PRIMARY KEY, value VARCHAR(1024) NOT NULL)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_user ON jobs (user_id)",
 ];

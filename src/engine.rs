@@ -313,6 +313,11 @@ impl Engine {
         }
     }
 
+    /// What is wrong with the HTTP proxy of the torrent client, as far as it was used.
+    pub fn proxy_problem(&self) -> Option<String> {
+        self.0.torrents.proxy_problem()
+    }
+
     pub fn paused(&self) -> bool {
         self.0.paused.load(Ordering::Relaxed)
     }

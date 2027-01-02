@@ -48,6 +48,8 @@ Admins have a second page, **Admin**, next to **Downloads**:
 - **Downloader**: what is being fetched right now, for whom, with its progress, and what is being repaired
   or unpacked. **Pause all** / **Resume all** stops and starts the downloader.
 - **Right now**: speed, connections in use, the news server, free disk space and how long the server has run.
+- **HTTP proxy for torrents** (with [torrents](torrents.md) on): send torrents through a
+  [proxy such as gluetun's](torrents.md#through-an-http-proxy-gluetun), and see it when that proxy does not work.
 - **Users**: every user with their number of downloads. Click a name to see only that user's downloads.
 - **All downloads**: everybody's downloads with their owner and live progress; **Active**, **Done**,
   **Failed** and **All** choose which. Click one to see its link and files, as on your own page, and use

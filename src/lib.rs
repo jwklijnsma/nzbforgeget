@@ -5,6 +5,7 @@ pub mod http;
 pub mod jobs;
 pub mod names;
 pub mod postprocess;
+pub mod proxy;
 pub mod routes;
 pub mod schema;
 pub mod settings;

@@ -95,6 +95,8 @@ pub struct TorrentSettings {
     pub upload_kb: u32,
     /// A torrent nothing came in for this long fails; 0: it waits for ever.
     pub stall_hours: u64,
+    /// The HTTP proxy for all torrent traffic, as it was set; None leaves it to the Admin page.
+    pub proxy: Option<String>,
 }
 
 #[derive(Clone)]
@@ -175,6 +177,7 @@ impl Settings {
                 limit => limit.clamp(32, 1 << 21) as u32,
             },
             stall_hours: number("TORRENT_STALL_HOURS", 24).min(1 << 20),
+            proxy: get("TORRENT_PROXY").map(|value| value.trim().to_string()),
         });
         Self {
             data_dir,
